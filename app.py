@@ -1,0 +1,924 @@
+from flask import Flask, render_template, request, jsonify, send_file
+from werkzeug.utils import secure_filename
+import os
+import sys
+import re
+from datetime import datetime
+from openpyxl import Workbook, load_workbook
+from openpyxl.chart import BarChart, Reference
+from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
+from openpyxl.chart.label import DataLabelList
+from openpyxl.utils import get_column_letter
+import json
+import webbrowser
+import threading
+
+# 获取应用路径（支持打包后的路径）
+if getattr(sys, 'frozen', False):
+    # 打包后的路径
+    application_path = sys._MEIPASS
+    # 工作目录设置为可执行文件所在目录
+    os.chdir(os.path.dirname(sys.executable))
+else:
+    # 开发环境路径
+    application_path = os.path.dirname(os.path.abspath(__file__))
+
+# 创建Flask应用，指定template和static路径
+app = Flask(__name__,
+            template_folder=os.path.join(application_path, 'templates'),
+            static_folder=os.path.join(application_path, 'static'))
+
+app.config['UPLOAD_FOLDER'] = 'uploads'
+app.config['OUTPUT_FOLDER'] = 'output'
+app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024  # 50MB max file size
+
+# 确保必要的文件夹存在
+os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
+
+# 全局变量存储解析后的数据
+parsed_data = []
+
+def load_existing_files():
+    """启动时加载已存在的文件"""
+    global parsed_data
+    parsed_data = []
+    
+    upload_folder = app.config['UPLOAD_FOLDER']
+    if not os.path.exists(upload_folder):
+        return
+    
+    for filename in os.listdir(upload_folder):
+        if filename.endswith(('.xlsx', '.xls')):
+            try:
+                filepath = os.path.join(upload_folder, filename)
+                data = parse_excel(filepath, filename)
+                data['original_filename'] = filename
+                parsed_data.append(data)
+                print(f'已加载文件: {filename}, 问题单数: {data["total_issues"]}')
+            except Exception as e:
+                print(f'加载文件 {filename} 失败: {str(e)}')
+
+@app.route('/')
+def index():
+    return render_template('index.html')
+
+@app.route('/upload', methods=['POST'])
+def upload_files():
+    global parsed_data
+    
+    if 'files[]' not in request.files:
+        return jsonify({'success': False, 'message': '没有选择文件'})
+    
+    files = request.files.getlist('files[]')
+    results = []
+    
+    # 获取已存在的文件名列表（用于避免重复）
+    existing_files = set()
+    for data in parsed_data:
+        # 从项目名称中提取原始文件名
+        for filename in os.listdir(app.config['UPLOAD_FOLDER']):
+            if filename.endswith(('.xlsx', '.xls')):
+                existing_files.add(filename)
+    
+    for file in files:
+        if file.filename == '':
+            continue
+            
+        if not file.filename.endswith(('.xlsx', '.xls')):
+            results.append({
+                'filename': file.filename,
+                'success': False,
+                'message': '文件格式不正确，仅支持.xlsx和.xls格式'
+            })
+            continue
+        
+        try:
+            filename = secure_filename(file.filename)
+            filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+            
+            # 检查文件是否已存在
+            if filename in existing_files:
+                # 文件已存在，先删除旧数据
+                parsed_data = [data for data in parsed_data 
+                             if not (filename in data.get('original_filename', '') or 
+                                   data.get('project_name', '') in filename or 
+                                   filename.replace('.xlsx', '').replace('.xls', '') in data.get('project_name', ''))]
+            
+            file.save(filepath)
+            
+            # 解析Excel文件
+            data = parse_excel(filepath, filename)
+            data['original_filename'] = filename  # 保存原始文件名
+            parsed_data.append(data)
+            
+            results.append({
+                'filename': filename,
+                'success': True,
+                'message': f'文件上传成功，解析到{data["total_issues"]}条问题单'
+            })
+            
+        except Exception as e:
+            results.append({
+                'filename': file.filename,
+                'success': False,
+                'message': f'文件解析失败: {str(e)}'
+            })
+    
+    return jsonify({'success': True, 'results': results})
+
+def parse_excel(filepath, filename):
+    """解析Excel文件"""
+    wb = load_workbook(filepath, data_only=True)
+    ws = wb.active
+    
+    # 提取项目名称
+    project_name = extract_project_name(filename, ws)
+    
+    # 查找必需的列和可选的列
+    headers = {}
+    for col in range(1, ws.max_column + 1):
+        cell_value = ws.cell(1, col).value
+        if cell_value:
+            if '问题状态' in str(cell_value):
+                headers['status'] = col
+            elif '责任人' in str(cell_value):
+                headers['assignee'] = col
+            elif '提单时间' in str(cell_value):
+                headers['create_time'] = col
+            elif '问题级别' in str(cell_value):
+                headers['issue_level'] = col
+    
+    # 验证必需列
+    required = ['status', 'assignee', 'create_time']
+    missing = [col for col in required if col not in headers]
+    if missing:
+        raise Exception(f'缺少必需列: {", ".join(missing)}')
+    
+    # 检查是否有问题级别列
+    has_issue_level = 'issue_level' in headers
+    if not has_issue_level:
+        print(f'警告: 文件 {filename} 不包含"问题级别"列，将跳过问题关闭率统计')
+    
+    # 解析数据
+    issues = []
+    for row in range(2, ws.max_row + 1):
+        status = ws.cell(row, headers['status']).value
+        assignee = ws.cell(row, headers['assignee']).value
+        create_time = ws.cell(row, headers['create_time']).value
+        
+        if not status or not assignee or not create_time:
+            continue
+        
+        # 标准化状态
+        status = normalize_status(status)
+        
+        # 解析时间
+        if isinstance(create_time, datetime):
+            create_date = create_time
+        else:
+            try:
+                create_date = datetime.strptime(str(create_time), '%Y-%m-%d')
+            except:
+                try:
+                    create_date = datetime.strptime(str(create_time), '%Y/%m/%d')
+                except:
+                    continue
+        
+        # 解析问题级别（如果存在）
+        issue_level = None
+        if has_issue_level:
+            level_value = ws.cell(row, headers['issue_level']).value
+            if level_value:
+                level_str = str(level_value).strip()
+                if level_str in ['提示', '一般', '严重', '致命']:
+                    issue_level = level_str
+                else:
+                    print(f'警告: 第{row}行的问题级别"{level_str}"不在有效范围内，已跳过')
+        
+        issues.append({
+            'status': status,
+            'assignee': str(assignee).strip(),
+            'create_time': create_date,
+            'issue_level': issue_level
+        })
+    
+    return {
+        'project_name': project_name,
+        'issues': issues,
+        'total_issues': len(issues),
+        'has_issue_level': has_issue_level
+    }
+
+def extract_project_name(filename, worksheet):
+    """从文件名或表格中提取项目名称"""
+    # 尝试从文件名提取（标准格式：【项目名称】研发测试问题）
+    match = re.search(r'【(.+?)】研发测试问题', filename)
+    if match:
+        return match.group(1)
+    
+    # 尝试从文件名提取（简化格式：项目名称研发测试问题）
+    match = re.search(r'(.+?)研发测试问题', filename)
+    if match:
+        project = match.group(1).strip()
+        if project:
+            return project
+    
+    # 尝试从表格中提取（查找"项目名称"列）
+    project_col = None
+    for col in range(1, min(worksheet.max_column + 1, 20)):
+        cell_value = worksheet.cell(1, col).value
+        if cell_value and '项目名称' in str(cell_value):
+            project_col = col
+            break
+    
+    if project_col:
+        # 获取第一个非空的项目名称值
+        for row in range(2, min(worksheet.max_row + 1, 100)):
+            project_value = worksheet.cell(row, project_col).value
+            if project_value and str(project_value).strip():
+                return str(project_value).strip()
+    
+    # 使用文件名（去除扩展名）
+    return filename.replace('.xlsx', '').replace('.xls', '')
+
+def normalize_status(status):
+    """标准化状态值"""
+    status_str = str(status).lower().strip()
+    if 'open' in status_str:
+        return 'open'
+    elif 'tracking' in status_str or 'track' in status_str:
+        return 'tracking'
+    elif 'closed' in status_str or 'close' in status_str:
+        return 'closed'
+    return status_str
+
+@app.route('/generate_status_report', methods=['POST'])
+def generate_status_report():
+    """生成状态统计报告"""
+    try:
+        data = request.json
+        custom_filename = data.get('filename', '')
+        output_dir = data.get('output_dir', app.config['OUTPUT_FOLDER'])
+        chart_title = data.get('chart_title', '')
+        colors = data.get('colors', {'open': '#FF0000', 'tracking': '#FFFF00', 'closed': '#808080'})
+        
+        if not parsed_data:
+            return jsonify({'success': False, 'message': '没有可用的数据，请先上传文件'})
+        
+        # 统计数据
+        stats = calculate_status_statistics()
+        
+        # 生成图表标题
+        if chart_title:
+            final_chart_title = chart_title
+        elif len(parsed_data) == 1:
+            final_chart_title = f'{parsed_data[0]["project_name"]}项目问题单状态统计'
+        else:
+            final_chart_title = '各项目问题单状态统计'
+        
+        # 生成文件名
+        if custom_filename:
+            filename = sanitize_filename(custom_filename) + '.xlsx'
+        elif len(parsed_data) == 1:
+            filename = f'{parsed_data[0]["project_name"]}项目问题单状态统计.xlsx'
+        else:
+            filename = '各项目问题单状态统计.xlsx'
+        
+        filepath = os.path.join(output_dir, filename)
+        
+        # 创建Excel报告
+        create_status_excel(stats, filepath, final_chart_title, colors)
+        
+        return jsonify({
+            'success': True,
+            'message': f'状态统计报告生成成功',
+            'filepath': filepath,
+            'filename': filename
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'生成报告失败: {str(e)}'})
+
+def calculate_status_statistics():
+    """计算状态统计数据"""
+    stats = []
+    total_open = 0
+    total_tracking = 0
+    total_closed = 0
+    
+    for project_data in parsed_data:
+        project_name = project_data['project_name']
+        issues = project_data['issues']
+        
+        open_count = sum(1 for issue in issues if issue['status'] == 'open')
+        tracking_count = sum(1 for issue in issues if issue['status'] == 'tracking')
+        closed_count = sum(1 for issue in issues if issue['status'] == 'closed')
+        
+        stats.append({
+            'project': project_name,
+            'open': open_count,
+            'tracking': tracking_count,
+            'closed': closed_count,
+            'total': open_count + tracking_count + closed_count
+        })
+        
+        total_open += open_count
+        total_tracking += tracking_count
+        total_closed += closed_count
+    
+    # 按项目名称字母顺序排序
+    stats.sort(key=lambda x: x['project'])
+    
+    return {
+        'projects': stats,
+        'total': {
+            'open': total_open,
+            'tracking': total_tracking,
+            'closed': total_closed,
+            'total': total_open + total_tracking + total_closed
+        }
+    }
+
+def create_status_excel(stats, filepath, chart_title, colors):
+    """创建状态统计Excel报告"""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '状态统计'
+    
+    # 定义边框样式
+    thin_border = Border(
+        left=Side(style='thin'),
+        right=Side(style='thin'),
+        top=Side(style='thin'),
+        bottom=Side(style='thin')
+    )
+    
+    # 写入表头
+    headers = ['项目', 'open', 'tracking', 'closed', '总计']
+    for col, header in enumerate(headers, 1):
+        cell = ws.cell(1, col, header)
+        cell.font = Font(bold=True, size=12)
+        cell.alignment = Alignment(horizontal='center', vertical='center')
+        cell.fill = PatternFill(start_color='D3D3D3', end_color='D3D3D3', fill_type='solid')
+        cell.border = thin_border
+    
+    # 写入数据
+    row = 2
+    for project in stats['projects']:
+        ws.cell(row, 1, project['project']).alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(row, 1).border = thin_border
+        # 将0值替换为None（空值），这样图表中就不会显示0
+        ws.cell(row, 2, project['open'] if project['open'] != 0 else None).alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(row, 2).border = thin_border
+        ws.cell(row, 3, project['tracking'] if project['tracking'] != 0 else None).alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(row, 3).border = thin_border
+        ws.cell(row, 4, project['closed'] if project['closed'] != 0 else None).alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(row, 4).border = thin_border
+        ws.cell(row, 5, project['total']).alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(row, 5).border = thin_border
+        row += 1
+    
+    # 写入总计行
+    total_row = row
+    ws.cell(total_row, 1, '总计').alignment = Alignment(horizontal='center', vertical='center')
+    ws.cell(total_row, 2, stats['total']['open']).alignment = Alignment(horizontal='center', vertical='center')
+    ws.cell(total_row, 3, stats['total']['tracking']).alignment = Alignment(horizontal='center', vertical='center')
+    ws.cell(total_row, 4, stats['total']['closed']).alignment = Alignment(horizontal='center', vertical='center')
+    ws.cell(total_row, 5, stats['total']['total']).alignment = Alignment(horizontal='center', vertical='center')
+    
+    for col in range(1, 6):
+        cell = ws.cell(total_row, col)
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill(start_color='FFFF00', end_color='FFFF00', fill_type='solid')
+        cell.border = thin_border
+    
+    # 调整列宽
+    ws.column_dimensions['A'].width = 20
+    for col in ['B', 'C', 'D', 'E']:
+        ws.column_dimensions[col].width = 12
+    
+    # 创建图表
+    chart = BarChart()
+    chart.type = 'bar'
+    chart.grouping = 'stacked'
+    chart.overlap = 100
+    chart.title = chart_title
+    chart.y_axis.title = '问题单数量'
+    chart.x_axis.title = '项目'
+    
+    # 添加数据
+    data = Reference(ws, min_col=2, min_row=1, max_row=total_row-1, max_col=4)
+    cats = Reference(ws, min_col=1, min_row=2, max_row=total_row-1)
+    chart.add_data(data, titles_from_data=True)
+    chart.set_categories(cats)
+    
+    # 设置颜色
+    chart.series[0].graphicalProperties.solidFill = colors['open'].replace('#', '')  # open
+    chart.series[1].graphicalProperties.solidFill = colors['tracking'].replace('#', '')  # tracking
+    chart.series[2].graphicalProperties.solidFill = colors['closed'].replace('#', '')  # closed
+    
+    # 显示数据标签（只显示非0值）
+    for series in chart.series:
+        series.dLbls = DataLabelList()
+        series.dLbls.showVal = True
+        series.dLbls.showLegendKey = False
+        series.dLbls.showCatName = False
+        series.dLbls.showSerName = False
+        # 设置数据标签格式，0值不显示
+        series.dLbls.number_format = '#'
+    
+    chart.height = 15
+    chart.width = 25
+    
+    ws.add_chart(chart, 'G2')
+    
+    wb.save(filepath)
+
+@app.route('/generate_overdue_report', methods=['POST'])
+def generate_overdue_report():
+    """生成超期统计报告（包括open和tracking）"""
+    try:
+        data = request.json
+        open_custom_filename = data.get('open_filename', '')
+        tracking_custom_filename = data.get('tracking_filename', '')
+        output_dir = data.get('output_dir', app.config['OUTPUT_FOLDER'])
+        open_thresholds = data.get('open_thresholds', [7, 15, 30])
+        open_colors = data.get('open_colors', ['#FFFF00', '#FFA500', '#FF0000'])
+        open_chart_title = data.get('open_chart_title', '')
+        tracking_thresholds = data.get('tracking_thresholds', [7, 15, 30])
+        tracking_colors = data.get('tracking_colors', ['#FFFF00', '#FFA500', '#FF0000'])
+        tracking_chart_title = data.get('tracking_chart_title', '')
+        
+        if not parsed_data:
+            return jsonify({'success': False, 'message': '没有可用的数据，请先上传文件'})
+        
+        # 统计open超期数据
+        open_stats = calculate_overdue_statistics(open_thresholds, 'open')
+        
+        # 统计tracking超期数据
+        tracking_stats = calculate_overdue_statistics(tracking_thresholds, 'tracking')
+        
+        # 生成open问题单超期统计图表标题
+        if open_chart_title:
+            final_open_chart_title = open_chart_title
+        elif len(parsed_data) == 1:
+            final_open_chart_title = f'{parsed_data[0]["project_name"]}项目open问题单超期统计'
+        else:
+            final_open_chart_title = '各项目open问题单超期统计'
+        
+        # 生成tracking问题单超期统计图表标题
+        if tracking_chart_title:
+            final_tracking_chart_title = tracking_chart_title
+        elif len(parsed_data) == 1:
+            final_tracking_chart_title = f'{parsed_data[0]["project_name"]}项目tracking问题单超期统计'
+        else:
+            final_tracking_chart_title = '各项目tracking问题单超期统计'
+        
+        # 生成open问题单超期统计文件名
+        if open_custom_filename:
+            open_filename = sanitize_filename(open_custom_filename) + '.xlsx'
+        elif len(parsed_data) == 1:
+            open_filename = f'{parsed_data[0]["project_name"]}项目open问题单超期统计.xlsx'
+        else:
+            open_filename = '各项目open问题单超期统计.xlsx'
+        
+        # 生成tracking问题单超期统计文件名
+        if tracking_custom_filename:
+            tracking_filename = sanitize_filename(tracking_custom_filename) + '.xlsx'
+        elif len(parsed_data) == 1:
+            tracking_filename = f'{parsed_data[0]["project_name"]}项目tracking问题单超期统计.xlsx'
+        else:
+            tracking_filename = '各项目tracking问题单超期统计.xlsx'
+        
+        open_filepath = os.path.join(output_dir, open_filename)
+        tracking_filepath = os.path.join(output_dir, tracking_filename)
+        
+        # 创建Excel报告
+        create_overdue_excel(open_stats, open_filepath, final_open_chart_title, open_thresholds, open_colors)
+        create_overdue_excel(tracking_stats, tracking_filepath, final_tracking_chart_title, tracking_thresholds, tracking_colors)
+        
+        return jsonify({
+            'success': True,
+            'message': f'超期统计报告生成成功',
+            'open_filepath': open_filepath,
+            'open_filename': open_filename,
+            'tracking_filepath': tracking_filepath,
+            'tracking_filename': tracking_filename
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'生成报告失败: {str(e)}'})
+
+def calculate_overdue_statistics(thresholds, status='open'):
+    """计算超期统计数据"""
+    stats = []
+    current_date = datetime.now()
+    
+    for project_data in parsed_data:
+        project_name = project_data['project_name']
+        issues = project_data['issues']
+        
+        # 根据status参数筛选问题
+        filtered_issues = [issue for issue in issues if issue['status'] == status]
+        
+        # 按责任人分组
+        assignee_stats = {}
+        for issue in filtered_issues:
+            assignee = issue['assignee']
+            days_overdue = (current_date - issue['create_time']).days
+            
+            if assignee not in assignee_stats:
+                assignee_stats[assignee] = {threshold: 0 for threshold in thresholds}
+            
+            # 分类到对应的超期阈值
+            for threshold in sorted(thresholds, reverse=True):
+                if days_overdue >= threshold:
+                    assignee_stats[assignee][threshold] += 1
+                    break
+        
+        for assignee, counts in assignee_stats.items():
+            stats.append({
+                'project': project_name,
+                'assignee': assignee,
+                'counts': counts
+            })
+    
+    # 按项目名称字母顺序排序，同一项目内按责任人字母顺序排序
+    stats.sort(key=lambda x: (x['project'], x['assignee']))
+    
+    return stats
+
+def create_overdue_excel(stats, filepath, chart_title, thresholds, colors):
+    """创建超期统计Excel报告"""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '超期统计'
+    
+    # 定义边框样式
+    thin_border = Border(
+        left=Side(style='thin'),
+        right=Side(style='thin'),
+        top=Side(style='thin'),
+        bottom=Side(style='thin')
+    )
+    
+    # 写入表头
+    ws.merge_cells(start_row=1, start_column=1, end_row=2, end_column=1)
+    ws.cell(1, 1, '项目')
+    ws.merge_cells(start_row=1, start_column=2, end_row=2, end_column=2)
+    ws.cell(1, 2, '责任人')
+    
+    # 根据status参数确定表头文本
+    header_text = 'tracking问题单数量' if 'tracking' in chart_title.lower() else 'open问题单数量'
+    ws.merge_cells(start_row=1, start_column=3, end_row=1, end_column=2+len(thresholds))
+    ws.cell(1, 3, header_text)
+    
+    for i, threshold in enumerate(thresholds, 3):
+        ws.cell(2, i, f'>={threshold}天')
+    
+    # 设置表头样式
+    for row in [1, 2]:
+        for col in range(1, 3 + len(thresholds)):
+            cell = ws.cell(row, col)
+            cell.font = Font(bold=True, size=11)
+            cell.alignment = Alignment(horizontal='center', vertical='center')
+            cell.fill = PatternFill(start_color='D3D3D3', end_color='D3D3D3', fill_type='solid')
+            cell.border = thin_border
+    
+    # 写入数据
+    row = 3
+    current_project = None
+    project_start_row = 3
+    
+    for stat in stats:
+        if current_project != stat['project']:
+            if current_project is not None and row > project_start_row:
+                ws.merge_cells(start_row=project_start_row, start_column=1, end_row=row-1, end_column=1)
+            current_project = stat['project']
+            project_start_row = row
+        
+        ws.cell(row, 1, stat['project']).alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(row, 1).border = thin_border
+        # 修改为"项目-负责人"的显示模式
+        ws.cell(row, 2, f"{stat['project']}-{stat['assignee']}").alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(row, 2).border = thin_border
+        
+        for i, threshold in enumerate(thresholds, 3):
+            # 将0值替换为None（空值），这样图表中就不会显示0
+            count_value = stat['counts'].get(threshold, 0)
+            cell = ws.cell(row, i, count_value if count_value != 0 else None)
+            cell.alignment = Alignment(horizontal='center', vertical='center')
+            cell.border = thin_border
+        
+        row += 1
+    
+    # 合并最后一个项目的单元格
+    if row > project_start_row:
+        ws.merge_cells(start_row=project_start_row, start_column=1, end_row=row-1, end_column=1)
+    
+    # 为所有合并的项目单元格添加居中对齐
+    for r in range(3, row):
+        ws.cell(r, 1).alignment = Alignment(horizontal='center', vertical='center')
+    
+    # 调整列宽
+    ws.column_dimensions['A'].width = 20
+    ws.column_dimensions['B'].width = 15
+    for i in range(len(thresholds)):
+        ws.column_dimensions[get_column_letter(3 + i)].width = 12
+    
+    # 创建图表
+    if len(stats) > 0:
+        chart = BarChart()
+        chart.type = 'bar'
+        chart.grouping = 'stacked'
+        chart.overlap = 100
+        chart.title = chart_title
+        chart.y_axis.title = '问题单数量'
+        chart.x_axis.title = '项目-负责人'
+        
+        data = Reference(ws, min_col=3, min_row=2, max_row=row-1, max_col=2+len(thresholds))
+        cats = Reference(ws, min_col=2, min_row=3, max_row=row-1)
+        chart.add_data(data, titles_from_data=True)
+        chart.set_categories(cats)
+        
+        # 设置颜色
+        for i, color in enumerate(colors[:len(thresholds)]):
+            if i < len(chart.series):
+                chart.series[i].graphicalProperties.solidFill = color.replace('#', '')
+        
+        # 显示数据标签
+        for series in chart.series:
+            series.dLbls = DataLabelList()
+            series.dLbls.showVal = True
+        
+        chart.height = max(15, len(stats) * 0.5)
+        chart.width = 25
+        
+        ws.add_chart(chart, f'{get_column_letter(3 + len(thresholds) + 2)}2')
+    
+    wb.save(filepath)
+
+@app.route('/get_statistics', methods=['GET'])
+def get_statistics():
+    """获取统计数据用于Web可视化"""
+    try:
+        if not parsed_data:
+            return jsonify({'success': False, 'message': '没有可用的数据'})
+        
+        status_stats = calculate_status_statistics()
+        
+        open_thresholds = request.args.getlist('open_thresholds[]', type=int)
+        if not open_thresholds:
+            open_thresholds = [7, 15, 30]
+        
+        tracking_thresholds = request.args.getlist('tracking_thresholds[]', type=int)
+        if not tracking_thresholds:
+            tracking_thresholds = [7, 15, 30]
+        
+        open_overdue_stats = calculate_overdue_statistics(open_thresholds, 'open')
+        tracking_overdue_stats = calculate_overdue_statistics(tracking_thresholds, 'tracking')
+        
+        # 计算单项目统计
+        single_project_stats = calculate_single_project_statistics()
+        
+        # 计算问题关闭率统计
+        closure_rate_stats = calculate_closure_rate_statistics()
+        
+        return jsonify({
+            'success': True,
+            'status_stats': status_stats,
+            'open_overdue_stats': open_overdue_stats,
+            'tracking_overdue_stats': tracking_overdue_stats,
+            'open_thresholds': open_thresholds,
+            'tracking_thresholds': tracking_thresholds,
+            'single_project_stats': single_project_stats,
+            'closure_rate_stats': closure_rate_stats,
+            'projects': [data['project_name'] for data in parsed_data]
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'获取统计数据失败: {str(e)}'})
+
+def sanitize_filename(filename):
+    """清理文件名中的非法字符"""
+    illegal_chars = r'[<>:"/\\|?*]'
+    return re.sub(illegal_chars, '_', filename)
+
+def calculate_single_project_statistics():
+    """计算单项目统计数据"""
+    project_stats = {}
+    
+    for project_data in parsed_data:
+        project_name = project_data['project_name']
+        issues = project_data['issues']
+        
+        # 按责任人分组统计
+        assignee_stats = {}
+        for issue in issues:
+            assignee = issue['assignee']
+            status = issue['status']
+            
+            if assignee not in assignee_stats:
+                assignee_stats[assignee] = {'open': 0, 'tracking': 0, 'closed': 0}
+            
+            assignee_stats[assignee][status] += 1
+        
+        # 计算总计
+        total_open = sum(stats['open'] for stats in assignee_stats.values())
+        total_tracking = sum(stats['tracking'] for stats in assignee_stats.values())
+        total_closed = sum(stats['closed'] for stats in assignee_stats.values())
+        
+        project_stats[project_name] = {
+            'assignees': assignee_stats,
+            'total': {
+                'open': total_open,
+                'tracking': total_tracking,
+                'closed': total_closed,
+                'total': total_open + total_tracking + total_closed
+            }
+        }
+    
+    return project_stats
+
+def calculate_closure_rate_statistics():
+    """计算问题关闭率统计数据"""
+    closure_rate_stats = {}
+    
+    for project_data in parsed_data:
+        project_name = project_data['project_name']
+        issues = project_data['issues']
+        has_issue_level = project_data.get('has_issue_level', False)
+        
+        # 如果没有问题级别列，跳过该项目
+        if not has_issue_level:
+            continue
+        
+        # 按问题级别分组统计
+        level_stats = {}
+        for issue in issues:
+            issue_level = issue.get('issue_level')
+            if not issue_level:
+                continue
+            
+            status = issue['status']
+            
+            if issue_level not in level_stats:
+                level_stats[issue_level] = {'open': 0, 'tracking': 0, 'closed': 0}
+            
+            level_stats[issue_level][status] += 1
+        
+        # 只保存有数据的项目
+        if level_stats:
+            closure_rate_stats[project_name] = level_stats
+    
+    return closure_rate_stats
+
+@app.route('/download/<filename>')
+def download_file(filename):
+    """下载生成的报告文件"""
+    filepath = os.path.join(app.config['OUTPUT_FOLDER'], filename)
+    if os.path.exists(filepath):
+        return send_file(filepath, as_attachment=True)
+    return jsonify({'success': False, 'message': '文件不存在'})
+
+@app.route('/get_uploaded_files', methods=['GET'])
+def get_uploaded_files():
+    """获取已上传的文件列表"""
+    try:
+        files = []
+        upload_folder = app.config['UPLOAD_FOLDER']
+        
+        if os.path.exists(upload_folder):
+            for filename in os.listdir(upload_folder):
+                if filename.endswith(('.xlsx', '.xls')):
+                    filepath = os.path.join(upload_folder, filename)
+                    file_size = os.path.getsize(filepath)
+                    file_time = os.path.getmtime(filepath)
+                    
+                    # 从parsed_data中获取问题单数量和项目名称
+                    issue_count = 0
+                    project_name = ''
+                    for data in parsed_data:
+                        if data.get('original_filename') == filename:
+                            issue_count = data.get('total_issues', 0)
+                            project_name = data.get('project_name', '')
+                            break
+                    
+                    # 如果没有找到，尝试从文件名提取项目名称
+                    if not project_name:
+                        match = re.search(r'(.+?)研发测试问题', filename)
+                        project_name = match.group(1).replace('【', '').replace('】', '') if match else filename.replace('.xlsx', '').replace('.xls', '')
+                    
+                    files.append({
+                        'filename': filename,
+                        'size': file_size,
+                        'upload_time': datetime.fromtimestamp(file_time).strftime('%Y-%m-%d %H:%M:%S'),
+                        'issue_count': issue_count,
+                        'project_name': project_name
+                    })
+        
+        # 按上传时间倒序排列
+        files.sort(key=lambda x: x['upload_time'], reverse=True)
+        
+        return jsonify({
+            'success': True,
+            'files': files,
+            'count': len(files)
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'获取文件列表失败: {str(e)}'})
+
+@app.route('/delete_file', methods=['POST'])
+def delete_file():
+    """删除单个上传的文件"""
+    try:
+        data = request.json
+        filename = data.get('filename')
+        
+        if not filename:
+            return jsonify({'success': False, 'message': '文件名不能为空'})
+        
+        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        
+        if not os.path.exists(filepath):
+            return jsonify({'success': False, 'message': '文件不存在'})
+        
+        os.remove(filepath)
+        
+        # 同时从内存中移除对应的数据
+        global parsed_data
+        # 更精确的匹配：通过original_filename或文件名匹配
+        parsed_data = [data for data in parsed_data 
+                      if not (data.get('original_filename') == filename or
+                            filename in data.get('project_name', '') or
+                            data.get('project_name', '') in filename.replace('.xlsx', '').replace('.xls', ''))]
+        
+        return jsonify({
+            'success': True,
+            'message': f'文件 {filename} 已删除'
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'删除文件失败: {str(e)}'})
+
+@app.route('/clear_all_files', methods=['POST'])
+def clear_all_files():
+    """清空所有上传的文件和数据"""
+    try:
+        global parsed_data
+        deleted_count = 0
+        
+        # 删除uploads文件夹中的所有文件
+        upload_folder = app.config['UPLOAD_FOLDER']
+        if os.path.exists(upload_folder):
+            for filename in os.listdir(upload_folder):
+                if filename.endswith(('.xlsx', '.xls')):
+                    filepath = os.path.join(upload_folder, filename)
+                    os.remove(filepath)
+                    deleted_count += 1
+        
+        # 清空内存中的数据
+        parsed_data = []
+        
+        return jsonify({
+            'success': True,
+            'message': f'已清空所有数据，共删除 {deleted_count} 个文件'
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'清空数据失败: {str(e)}'})
+
+def open_browser():
+    """延迟打开浏览器"""
+    import time
+    time.sleep(1.5)  # 等待服务器启动
+    webbrowser.open('http://127.0.0.1:5000')
+
+if __name__ == '__main__':
+    # 启动时加载已存在的文件
+    load_existing_files()
+    
+    # 判断是否为打包后的环境
+    is_frozen = getattr(sys, 'frozen', False)
+    
+    if is_frozen:
+        # 打包后的环境：自动打开浏览器，不显示调试信息
+        print('=' * 60)
+        print('研发测试问题统计工具 V1.5')
+        print('=' * 60)
+        print('正在启动服务器...')
+        print('服务器地址: http://127.0.0.1:5000')
+        print('浏览器将自动打开，如未打开请手动访问上述地址')
+        print('按 Ctrl+C 可以停止服务器')
+        print('=' * 60)
+        
+        # 在新线程中打开浏览器
+        threading.Thread(target=open_browser, daemon=True).start()
+        
+        # 启动Flask应用（不显示调试信息）
+        app.run(host='127.0.0.1', port=5000, debug=False)
+    else:
+        # 开发环境：显示调试信息
+        app.run(debug=True, host='127.0.0.1', port=5000)
