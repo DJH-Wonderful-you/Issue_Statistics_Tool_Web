@@ -131,6 +131,8 @@ let savedSettings = null;
 
 // 全局数据存储
 let globalData = null;
+let closureRateCharts = [];
+let closureRateRenderToken = 0;
 
 // 页面加载完成后初始化
 document.addEventListener('DOMContentLoaded', function() {
@@ -1366,6 +1368,53 @@ function markSettingsAsModified() {
     settingsModified = true;
 }
 
+function destroyChart(chartKey) {
+    if (window[chartKey]) {
+        window[chartKey].destroy();
+        window[chartKey] = null;
+    }
+}
+
+function destroyClosureRateCharts() {
+    closureRateRenderToken++;
+    closureRateCharts.forEach(chart => chart.destroy());
+    closureRateCharts = [];
+}
+
+function clearSingleProjectStats() {
+    destroyChart('projectStatusPieChart');
+    destroyChart('projectAssigneeBarChart');
+    document.querySelector('#single-project-table tbody').innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 20px; color: #999;">暂无数据，请先上传Excel文件</td></tr>';
+}
+
+function clearVisualizationState() {
+    globalData = null;
+    destroyChart('statusChart');
+    destroyChart('openOverdueChart');
+    destroyChart('trackingOverdueChart');
+    destroyChart('projectStatusPieChart');
+    destroyChart('projectAssigneeBarChart');
+    destroyClosureRateCharts();
+    
+    renderStatusTable({ projects: [], total: { open: 0, tracking: 0, closed: 0, total: 0 } });
+    renderOverdueTable('open', [], currentSettings.openThresholds);
+    renderOverdueTable('tracking', [], currentSettings.trackingThresholds);
+    clearSingleProjectStats();
+    updateProjectSelector([]);
+    updateClosureRateProjectSelector({});
+}
+
+function refreshVisualizationAfterDataChange(clearOnly = false) {
+    const isVisualizationActive = document.getElementById('visualization-tab')?.classList.contains('active');
+    if (clearOnly) {
+        clearVisualizationState();
+    } else if (isVisualizationActive) {
+        loadVisualization();
+    } else {
+        globalData = null;
+    }
+}
+
 // 加载可视化数据
 async function loadVisualization() {
     try {
@@ -1392,28 +1441,18 @@ async function loadVisualization() {
             // 渲染第一个项目的统计
             if (data.projects && data.projects.length > 0) {
                 renderSingleProjectStats(data.projects[0]);
+            } else {
+                clearSingleProjectStats();
             }
             
             // 更新问题关闭率项目选择器
             updateClosureRateProjectSelector(data.closure_rate_stats);
         } else {
-            renderStatusTable({ projects: [], total: { open: 0, tracking: 0, closed: 0, total: 0 } });
-            renderOverdueTable('open', [], currentSettings.openThresholds);
-            renderOverdueTable('tracking', [], currentSettings.trackingThresholds);
-            
-            if (window.statusChart) window.statusChart.destroy();
-            if (window.openOverdueChart) window.openOverdueChart.destroy();
-            if (window.trackingOverdueChart) window.trackingOverdueChart.destroy();
-            
-            // 清空问题关闭率显示
-            updateClosureRateProjectSelector({});
+            clearVisualizationState();
         }
     } catch (error) {
         addLog(`加载可视化数据出错: ${error.message}`, 'error');
-        renderStatusTable({ projects: [], total: { open: 0, tracking: 0, closed: 0, total: 0 } });
-        renderOverdueTable('open', [], currentSettings.openThresholds);
-        renderOverdueTable('tracking', [], currentSettings.trackingThresholds);
-        updateClosureRateProjectSelector({});
+        clearVisualizationState();
     }
 }
 
@@ -1439,9 +1478,7 @@ function updateProjectSelector(projects) {
 function renderStatusChart(stats) {
     const ctx = document.getElementById('status-chart').getContext('2d');
     
-    if (window.statusChart) {
-        window.statusChart.destroy();
-    }
+    destroyChart('statusChart');
     
     if (!stats.projects || stats.projects.length === 0) {
         return;
@@ -1618,9 +1655,7 @@ function renderOverdueChart(type, stats, thresholds) {
     const ctx = document.getElementById(chartId).getContext('2d');
     
     const chartKey = type === 'open' ? 'openOverdueChart' : 'trackingOverdueChart';
-    if (window[chartKey]) {
-        window[chartKey].destroy();
-    }
+    destroyChart(chartKey);
     
     if (!stats || stats.length === 0) {
         return;
@@ -1872,6 +1907,7 @@ function renderOverdueTable(type, stats, thresholds) {
 // 渲染单项目统计
 function renderSingleProjectStats(projectName) {
     if (!globalData || !globalData.single_project_stats || !globalData.single_project_stats[projectName]) {
+        clearSingleProjectStats();
         return;
     }
     
@@ -1891,9 +1927,7 @@ function renderSingleProjectStats(projectName) {
 function renderProjectStatusPieChart(projectName, total) {
     const ctx = document.getElementById('project-status-pie-chart').getContext('2d');
     
-    if (window.projectStatusPieChart) {
-        window.projectStatusPieChart.destroy();
-    }
+    destroyChart('projectStatusPieChart');
     
     const totalCount = total.open + total.tracking + total.closed;
     
@@ -2014,9 +2048,7 @@ function renderProjectStatusPieChart(projectName, total) {
 function renderProjectAssigneeBarChart(projectName, assignees) {
     const ctx = document.getElementById('project-assignee-bar-chart').getContext('2d');
     
-    if (window.projectAssigneeBarChart) {
-        window.projectAssigneeBarChart.destroy();
-    }
+    destroyChart('projectAssigneeBarChart');
     
     const labels = Object.keys(assignees).sort();
     const openData = labels.map(assignee => assignees[assignee].open);
@@ -2992,6 +3024,7 @@ async function deleteFile(filename) {
         if (data.success) {
             addLog(`✓ ${data.message}`, 'success');
             loadFileList();
+            refreshVisualizationAfterDataChange();
         } else {
             addLog(`✗ ${data.message}`, 'error');
         }
@@ -3016,6 +3049,7 @@ async function clearAllFiles() {
         if (data.success) {
             addLog(`✓ ${data.message}`, 'success');
             loadFileList();
+            refreshVisualizationAfterDataChange(true);
         } else {
             addLog(`✗ ${data.message}`, 'error');
         }
@@ -3167,6 +3201,7 @@ function resetAllSettings() {
 // 渲染问题关闭率统计
 function renderClosureRateStats(projectName) {
     if (!globalData || !globalData.closure_rate_stats || !globalData.closure_rate_stats[projectName]) {
+        destroyClosureRateCharts();
         // 清空显示
         document.getElementById('closure-rate-charts').innerHTML = '<p class="empty-hint">该项目暂无问题级别数据</p>';
         document.querySelector('#closure-rate-table tbody').innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 20px; color: #999;">该项目暂无问题级别数据</td></tr>';
@@ -3185,7 +3220,9 @@ function renderClosureRateStats(projectName) {
 // 渲染问题关闭率圆环图
 function renderClosureRateCharts(projectName, levelStats) {
     const container = document.getElementById('closure-rate-charts');
+    destroyClosureRateCharts();
     container.innerHTML = '';
+    const renderToken = closureRateRenderToken;
     
     const levelOrder = ['提示', '一般', '严重', '致命'];
     const levelKeys = {
@@ -3238,8 +3275,11 @@ function renderClosureRateCharts(projectName, levelStats) {
         
         // 创建圆环图
         setTimeout(() => {
+            if (renderToken !== closureRateRenderToken || !canvas.isConnected) {
+                return;
+            }
             const ctx = canvas.getContext('2d');
-            new Chart(ctx, {
+            const chart = new Chart(ctx, {
                 type: 'doughnut',
                 data: {
                     labels: ['open', 'tracking', 'closed'],
@@ -3340,6 +3380,7 @@ function renderClosureRateCharts(projectName, levelStats) {
                     }
                 }]
             });
+            closureRateCharts.push(chart);
         }, 100);
     });
     
@@ -3402,6 +3443,7 @@ function updateClosureRateProjectSelector(closureRateStats) {
     const projects = Object.keys(closureRateStats || {});
     
     if (projects.length === 0) {
+        destroyClosureRateCharts();
         selector.innerHTML = '<option value="">暂无问题级别数据</option>';
         document.getElementById('closure-rate-charts').innerHTML = '<p class="empty-hint">暂无问题级别数据，请确保Excel文件包含"问题级别"列</p>';
         document.querySelector('#closure-rate-table tbody').innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 20px; color: #999;">暂无问题级别数据</td></tr>';

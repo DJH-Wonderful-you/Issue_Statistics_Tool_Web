@@ -8,6 +8,7 @@ from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from openpyxl.chart.label import DataLabelList
 from openpyxl.utils import get_column_letter
+import copy
 import json
 import webbrowser
 import threading
@@ -42,6 +43,7 @@ os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
 
 # 全局变量存储解析后的数据
 parsed_data = []
+parsed_data_lock = threading.RLock()
 
 def is_allowed_excel_file(filename):
     """Return True for workbook formats this app can actually parse."""
@@ -180,14 +182,20 @@ def add_parse_warning(warnings, message, max_warnings=20):
     elif len(warnings) == max_warnings:
         warnings.append('还有更多解析警告，已省略显示')
 
-def get_project_names():
+def get_project_names(data_source=None):
     """Return unique project names in a stable order."""
-    return sorted({data['project_name'] for data in parsed_data})
+    source = get_parsed_data_snapshot() if data_source is None else data_source
+    return sorted({data['project_name'] for data in source})
+
+def get_parsed_data_snapshot():
+    """Return an isolated snapshot of parsed data for read-only calculations."""
+    with parsed_data_lock:
+        return copy.deepcopy(parsed_data)
 
 def load_existing_files():
     """启动时加载已存在的文件"""
     global parsed_data
-    parsed_data = []
+    loaded_data = []
     
     upload_folder = app.config['UPLOAD_FOLDER']
     if not os.path.exists(upload_folder):
@@ -199,10 +207,13 @@ def load_existing_files():
                 filepath = os.path.join(upload_folder, filename)
                 data = parse_excel(filepath, filename)
                 data['original_filename'] = filename
-                parsed_data.append(data)
+                loaded_data.append(data)
                 print(f'已加载文件: {filename}, 问题单数: {data["total_issues"]}')
             except Exception as e:
                 print(f'加载文件 {filename} 失败: {str(e)}')
+    
+    with parsed_data_lock:
+        parsed_data = loaded_data
 
 @app.route('/')
 def index():
@@ -218,63 +229,65 @@ def upload_files():
     files = request.files.getlist('files[]')
     results = []
     
-    # 获取已存在的文件名列表（用于避免重复）
-    existing_files = {
-        filename for filename in os.listdir(app.config['UPLOAD_FOLDER'])
-        if is_allowed_excel_file(filename)
-    }
-    existing_files.update(
-        data.get('original_filename') for data in parsed_data
-        if data.get('original_filename')
-    )
-    
-    for file in files:
-        if file.filename == '':
-            continue
-            
-        if not is_allowed_excel_file(file.filename):
-            results.append({
-                'filename': file.filename,
-                'success': False,
-                'message': '文件格式不正确，仅支持.xlsx格式'
-            })
-            continue
+    with parsed_data_lock:
+        # 获取已存在的文件名列表（用于避免重复）
+        existing_files = {
+            filename for filename in os.listdir(app.config['UPLOAD_FOLDER'])
+            if is_allowed_excel_file(filename)
+        }
+        existing_files.update(
+            data.get('original_filename') for data in parsed_data
+            if data.get('original_filename')
+        )
         
-        try:
-            filename = normalize_upload_filename(file.filename)
-            filepath = safe_join_storage(app.config['UPLOAD_FOLDER'], filename, ALLOWED_EXCEL_EXTENSIONS)
+        for file in files:
+            if file.filename == '':
+                continue
+                
+            if not is_allowed_excel_file(file.filename):
+                results.append({
+                    'filename': file.filename,
+                    'success': False,
+                    'message': '文件格式不正确，仅支持.xlsx格式'
+                })
+                continue
             
-            # 检查文件是否已存在
-            if filename in existing_files:
-                # 文件已存在，先删除旧数据
-                parsed_data = [data for data in parsed_data 
-                             if data.get('original_filename') != filename]
-            
-            file.save(filepath)
-            
-            # 解析Excel文件
-            data = parse_excel(filepath, filename)
-            data['original_filename'] = filename  # 保存原始文件名
-            parsed_data.append(data)
-            
-            results.append({
-                'filename': filename,
-                'success': True,
-                'message': f'文件上传成功，解析到{data["total_issues"]}条问题单',
-                'warnings': data.get('warnings', [])
-            })
-            
-        except Exception as e:
-            results.append({
-                'filename': file.filename,
-                'success': False,
-                'message': f'文件解析失败: {str(e)}'
-            })
-        finally:
             try:
-                file.close()
-            except Exception:
-                pass
+                filename = normalize_upload_filename(file.filename)
+                filepath = safe_join_storage(app.config['UPLOAD_FOLDER'], filename, ALLOWED_EXCEL_EXTENSIONS)
+                
+                # 检查文件是否已存在
+                if filename in existing_files:
+                    # 文件已存在，先删除旧数据
+                    parsed_data = [data for data in parsed_data 
+                                 if data.get('original_filename') != filename]
+                
+                file.save(filepath)
+                
+                # 解析Excel文件
+                data = parse_excel(filepath, filename)
+                data['original_filename'] = filename  # 保存原始文件名
+                parsed_data.append(data)
+                existing_files.add(filename)
+                
+                results.append({
+                    'filename': filename,
+                    'success': True,
+                    'message': f'文件上传成功，解析到{data["total_issues"]}条问题单',
+                    'warnings': data.get('warnings', [])
+                })
+                
+            except Exception as e:
+                results.append({
+                    'filename': file.filename,
+                    'success': False,
+                    'message': f'文件解析失败: {str(e)}'
+                })
+            finally:
+                try:
+                    file.close()
+                except Exception:
+                    pass
     
     return jsonify({'success': True, 'results': results})
 
@@ -431,14 +444,15 @@ def generate_status_report():
         output_dir_raw = data.get('output_dir', app.config['OUTPUT_FOLDER'])
         chart_title = data.get('chart_title', '')
         colors = data.get('colors', {'open': '#FF0000', 'tracking': '#FFFF00', 'closed': '#808080'})
+        data_snapshot = get_parsed_data_snapshot()
         
-        if not parsed_data:
+        if not data_snapshot:
             return jsonify({'success': False, 'message': '没有可用的数据，请先上传文件'})
         output_dir = resolve_output_dir(output_dir_raw)
-        project_names = get_project_names()
+        project_names = get_project_names(data_snapshot)
         
         # 统计数据
-        stats = calculate_status_statistics()
+        stats = calculate_status_statistics(data_snapshot)
         
         # 生成图表标题
         if chart_title:
@@ -471,14 +485,15 @@ def generate_status_report():
     except Exception as e:
         return jsonify({'success': False, 'message': f'生成报告失败: {str(e)}'})
 
-def calculate_status_statistics():
+def calculate_status_statistics(data_source=None):
     """计算状态统计数据"""
+    source = get_parsed_data_snapshot() if data_source is None else data_source
     project_stats = {}
     total_open = 0
     total_tracking = 0
     total_closed = 0
     
-    for project_data in parsed_data:
+    for project_data in source:
         project_name = project_data['project_name']
         issues = project_data['issues']
         stats = project_stats.setdefault(project_name, {
@@ -624,17 +639,18 @@ def generate_overdue_report():
         tracking_thresholds = data.get('tracking_thresholds', [7, 15, 30])
         tracking_colors = data.get('tracking_colors', ['#FFFF00', '#FFA500', '#FF0000'])
         tracking_chart_title = data.get('tracking_chart_title', '')
+        data_snapshot = get_parsed_data_snapshot()
         
-        if not parsed_data:
+        if not data_snapshot:
             return jsonify({'success': False, 'message': '没有可用的数据，请先上传文件'})
         output_dir = resolve_output_dir(output_dir_raw)
-        project_names = get_project_names()
+        project_names = get_project_names(data_snapshot)
         
         # 统计open超期数据
-        open_stats = calculate_overdue_statistics(open_thresholds, 'open')
+        open_stats = calculate_overdue_statistics(open_thresholds, 'open', data_snapshot)
         
         # 统计tracking超期数据
-        tracking_stats = calculate_overdue_statistics(tracking_thresholds, 'tracking')
+        tracking_stats = calculate_overdue_statistics(tracking_thresholds, 'tracking', data_snapshot)
         
         # 生成open问题单超期统计图表标题
         if open_chart_title:
@@ -687,12 +703,13 @@ def generate_overdue_report():
     except Exception as e:
         return jsonify({'success': False, 'message': f'生成报告失败: {str(e)}'})
 
-def calculate_overdue_statistics(thresholds, status='open'):
+def calculate_overdue_statistics(thresholds, status='open', data_source=None):
     """计算超期统计数据"""
+    source = get_parsed_data_snapshot() if data_source is None else data_source
     stats_by_assignee = {}
     current_date = datetime.now()
     
-    for project_data in parsed_data:
+    for project_data in source:
         project_name = project_data['project_name']
         issues = project_data['issues']
         
@@ -838,10 +855,11 @@ def create_overdue_excel(stats, filepath, chart_title, thresholds, colors):
 def get_statistics():
     """获取统计数据用于Web可视化"""
     try:
-        if not parsed_data:
+        data_snapshot = get_parsed_data_snapshot()
+        if not data_snapshot:
             return jsonify({'success': False, 'message': '没有可用的数据'})
         
-        status_stats = calculate_status_statistics()
+        status_stats = calculate_status_statistics(data_snapshot)
         
         open_thresholds = request.args.getlist('open_thresholds[]', type=int)
         if not open_thresholds:
@@ -851,14 +869,14 @@ def get_statistics():
         if not tracking_thresholds:
             tracking_thresholds = [7, 15, 30]
         
-        open_overdue_stats = calculate_overdue_statistics(open_thresholds, 'open')
-        tracking_overdue_stats = calculate_overdue_statistics(tracking_thresholds, 'tracking')
+        open_overdue_stats = calculate_overdue_statistics(open_thresholds, 'open', data_snapshot)
+        tracking_overdue_stats = calculate_overdue_statistics(tracking_thresholds, 'tracking', data_snapshot)
         
         # 计算单项目统计
-        single_project_stats = calculate_single_project_statistics()
+        single_project_stats = calculate_single_project_statistics(data_snapshot)
         
         # 计算问题关闭率统计
-        closure_rate_stats = calculate_closure_rate_statistics()
+        closure_rate_stats = calculate_closure_rate_statistics(data_snapshot)
         
         return jsonify({
             'success': True,
@@ -869,7 +887,7 @@ def get_statistics():
             'tracking_thresholds': tracking_thresholds,
             'single_project_stats': single_project_stats,
             'closure_rate_stats': closure_rate_stats,
-            'projects': get_project_names()
+            'projects': get_project_names(data_snapshot)
         })
         
     except Exception as e:
@@ -880,11 +898,12 @@ def sanitize_filename(filename):
     illegal_chars = r'[<>:"/\\|?*]'
     return re.sub(illegal_chars, '_', filename)
 
-def calculate_single_project_statistics():
+def calculate_single_project_statistics(data_source=None):
     """计算单项目统计数据"""
+    source = get_parsed_data_snapshot() if data_source is None else data_source
     project_stats = {}
     
-    for project_data in parsed_data:
+    for project_data in source:
         project_name = project_data['project_name']
         issues = project_data['issues']
         project_entry = project_stats.setdefault(project_name, {
@@ -919,11 +938,12 @@ def calculate_single_project_statistics():
     
     return project_stats
 
-def calculate_closure_rate_statistics():
+def calculate_closure_rate_statistics(data_source=None):
     """计算问题关闭率统计数据"""
+    source = get_parsed_data_snapshot() if data_source is None else data_source
     closure_rate_stats = {}
     
-    for project_data in parsed_data:
+    for project_data in source:
         project_name = project_data['project_name']
         issues = project_data['issues']
         has_issue_level = project_data.get('has_issue_level', False)
@@ -975,34 +995,35 @@ def get_uploaded_files():
         files = []
         upload_folder = app.config['UPLOAD_FOLDER']
         
-        if os.path.exists(upload_folder):
-            for filename in os.listdir(upload_folder):
-                if is_allowed_excel_file(filename):
-                    filepath = safe_join_storage(upload_folder, filename, ALLOWED_EXCEL_EXTENSIONS)
-                    file_size = os.path.getsize(filepath)
-                    file_time = os.path.getmtime(filepath)
-                    
-                    # 从parsed_data中获取问题单数量和项目名称
-                    issue_count = 0
-                    project_name = ''
-                    for data in parsed_data:
-                        if data.get('original_filename') == filename:
-                            issue_count = data.get('total_issues', 0)
-                            project_name = data.get('project_name', '')
-                            break
-                    
-                    # 如果没有找到，尝试从文件名提取项目名称
-                    if not project_name:
-                        match = re.search(r'(.+?)研发测试问题', filename)
-                        project_name = match.group(1).replace('【', '').replace('】', '') if match else os.path.splitext(filename)[0]
-                    
-                    files.append({
-                        'filename': filename,
-                        'size': file_size,
-                        'upload_time': datetime.fromtimestamp(file_time).strftime('%Y-%m-%d %H:%M:%S'),
-                        'issue_count': issue_count,
-                        'project_name': project_name
-                    })
+        with parsed_data_lock:
+            if os.path.exists(upload_folder):
+                for filename in os.listdir(upload_folder):
+                    if is_allowed_excel_file(filename):
+                        filepath = safe_join_storage(upload_folder, filename, ALLOWED_EXCEL_EXTENSIONS)
+                        file_size = os.path.getsize(filepath)
+                        file_time = os.path.getmtime(filepath)
+                        
+                        # 从parsed_data中获取问题单数量和项目名称
+                        issue_count = 0
+                        project_name = ''
+                        for data in parsed_data:
+                            if data.get('original_filename') == filename:
+                                issue_count = data.get('total_issues', 0)
+                                project_name = data.get('project_name', '')
+                                break
+                        
+                        # 如果没有找到，尝试从文件名提取项目名称
+                        if not project_name:
+                            match = re.search(r'(.+?)研发测试问题', filename)
+                            project_name = match.group(1).replace('【', '').replace('】', '') if match else os.path.splitext(filename)[0]
+                        
+                        files.append({
+                            'filename': filename,
+                            'size': file_size,
+                            'upload_time': datetime.fromtimestamp(file_time).strftime('%Y-%m-%d %H:%M:%S'),
+                            'issue_count': issue_count,
+                            'project_name': project_name
+                        })
         
         # 按上传时间倒序排列
         files.sort(key=lambda x: x['upload_time'], reverse=True)
@@ -1031,16 +1052,17 @@ def delete_file():
         except ValueError:
             return jsonify({'success': False, 'message': '文件名不合法'}), 400
         
-        if not os.path.exists(filepath):
-            return jsonify({'success': False, 'message': '文件不存在'})
-        
-        remove_file_safely(filepath)
-        
         # 同时从内存中移除对应的数据
         global parsed_data
-        # 精确匹配原始文件名，避免项目名包含关系导致误删其他文件的数据
-        parsed_data = [data for data in parsed_data 
-                      if data.get('original_filename') != filename]
+        with parsed_data_lock:
+            if not os.path.exists(filepath):
+                return jsonify({'success': False, 'message': '文件不存在'})
+            
+            remove_file_safely(filepath)
+            
+            # 精确匹配原始文件名，避免项目名包含关系导致误删其他文件的数据
+            parsed_data = [data for data in parsed_data 
+                          if data.get('original_filename') != filename]
         
         return jsonify({
             'success': True,
@@ -1059,15 +1081,16 @@ def clear_all_files():
         
         # 删除uploads文件夹中的所有文件
         upload_folder = app.config['UPLOAD_FOLDER']
-        if os.path.exists(upload_folder):
-            for filename in os.listdir(upload_folder):
-                if is_allowed_excel_file(filename):
-                    filepath = safe_join_storage(upload_folder, filename, ALLOWED_EXCEL_EXTENSIONS)
-                    remove_file_safely(filepath)
-                    deleted_count += 1
-        
-        # 清空内存中的数据
-        parsed_data = []
+        with parsed_data_lock:
+            if os.path.exists(upload_folder):
+                for filename in os.listdir(upload_folder):
+                    if is_allowed_excel_file(filename):
+                        filepath = safe_join_storage(upload_folder, filename, ALLOWED_EXCEL_EXTENSIONS)
+                        remove_file_safely(filepath)
+                        deleted_count += 1
+            
+            # 清空内存中的数据
+            parsed_data = []
         
         return jsonify({
             'success': True,
