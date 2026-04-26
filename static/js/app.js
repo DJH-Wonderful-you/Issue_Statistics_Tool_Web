@@ -431,7 +431,7 @@ async function traverseFileTree(item, files) {
         if (item.isFile) {
             item.file((file) => {
                 console.log(`读取文件: ${file.name}`);
-                if (file.name.endsWith('.xlsx') || file.name.endsWith('.xls')) {
+                if (file.name.toLowerCase().endsWith('.xlsx')) {
                     files.push(file);
                     console.log(`添加文件: ${file.name}, 当前文件数: ${files.length}`);
                 }
@@ -459,11 +459,11 @@ async function traverseFileTree(item, files) {
 
 async function handleFileSelection(fileList) {
     const excelFiles = Array.from(fileList).filter(file => 
-        file.name.endsWith('.xlsx') || file.name.endsWith('.xls')
+        file.name.toLowerCase().endsWith('.xlsx')
     );
     
     if (excelFiles.length === 0) {
-        addLog('未找到Excel文件（.xlsx或.xls格式）', 'error');
+        addLog('未找到Excel文件（.xlsx格式）', 'error');
         return;
     }
     

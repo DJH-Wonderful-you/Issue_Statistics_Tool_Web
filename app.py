@@ -1,5 +1,4 @@
 from flask import Flask, render_template, request, jsonify, send_file
-from werkzeug.utils import secure_filename
 import os
 import sys
 import re
@@ -34,12 +33,86 @@ app.config['UPLOAD_FOLDER'] = 'uploads'
 app.config['OUTPUT_FOLDER'] = 'output'
 app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024  # 50MB max file size
 
+ALLOWED_EXCEL_EXTENSIONS = {'.xlsx'}
+VALID_STATUSES = {'open', 'tracking', 'closed'}
+
 # 确保必要的文件夹存在
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
 
 # 全局变量存储解析后的数据
 parsed_data = []
+
+def is_allowed_excel_file(filename):
+    """Return True for workbook formats this app can actually parse."""
+    _, ext = os.path.splitext(str(filename or ''))
+    return ext.lower() in ALLOWED_EXCEL_EXTENSIONS
+
+def normalize_upload_filename(filename):
+    """Keep readable filenames, including Chinese text, while removing unsafe parts."""
+    if not filename:
+        raise ValueError('文件名不能为空')
+    
+    # Browser uploads normally send a basename, but folder uploads and some clients can include paths.
+    basename = str(filename).replace('\\', '/').split('/')[-1]
+    basename = sanitize_filename(basename)
+    basename = re.sub(r'[\x00-\x1f]', '_', basename).strip().rstrip('.')
+    
+    if not basename:
+        raise ValueError('文件名无效')
+    if not is_allowed_excel_file(basename):
+        raise ValueError('文件格式不正确，仅支持.xlsx格式')
+    
+    stem, _ = os.path.splitext(basename)
+    if not stem.strip():
+        raise ValueError('文件名无效')
+    
+    return basename
+
+def safe_join_storage(folder, filename, allowed_extensions=None):
+    """Build a path inside a storage folder and reject traversal or absolute paths."""
+    if not filename:
+        raise ValueError('文件名不能为空')
+    
+    filename = str(filename).strip()
+    if (
+        not filename
+        or filename in {'.', '..'}
+        or '/' in filename
+        or '\\' in filename
+        or '\x00' in filename
+        or os.path.isabs(filename)
+        or os.path.basename(filename) != filename
+        or sanitize_filename(filename) != filename
+        or filename.endswith('.')
+    ):
+        raise ValueError('文件名不合法')
+    
+    stem, ext = os.path.splitext(filename)
+    if not stem.strip():
+        raise ValueError('文件名不合法')
+    if allowed_extensions and ext.lower() not in allowed_extensions:
+        raise ValueError('文件格式不正确，仅支持.xlsx格式')
+    
+    base_dir = os.path.abspath(folder)
+    filepath = os.path.abspath(os.path.join(base_dir, filename))
+    if os.path.commonpath([base_dir, filepath]) != base_dir:
+        raise ValueError('文件路径不合法')
+    
+    return filepath
+
+def build_report_filename(base_name):
+    """Create a safe .xlsx report filename from user input or project data."""
+    filename = sanitize_filename(str(base_name or '').strip())
+    filename = re.sub(r'[\x00-\x1f]', '_', filename).strip().rstrip('.')
+    
+    if not filename:
+        filename = 'report'
+    if not filename.lower().endswith('.xlsx'):
+        filename += '.xlsx'
+    
+    safe_join_storage('.', filename, ALLOWED_EXCEL_EXTENSIONS)
+    return filename
 
 def load_existing_files():
     """启动时加载已存在的文件"""
@@ -51,7 +124,7 @@ def load_existing_files():
         return
     
     for filename in os.listdir(upload_folder):
-        if filename.endswith(('.xlsx', '.xls')):
+        if is_allowed_excel_file(filename):
             try:
                 filepath = os.path.join(upload_folder, filename)
                 data = parse_excel(filepath, filename)
@@ -76,36 +149,36 @@ def upload_files():
     results = []
     
     # 获取已存在的文件名列表（用于避免重复）
-    existing_files = set()
-    for data in parsed_data:
-        # 从项目名称中提取原始文件名
-        for filename in os.listdir(app.config['UPLOAD_FOLDER']):
-            if filename.endswith(('.xlsx', '.xls')):
-                existing_files.add(filename)
+    existing_files = {
+        filename for filename in os.listdir(app.config['UPLOAD_FOLDER'])
+        if is_allowed_excel_file(filename)
+    }
+    existing_files.update(
+        data.get('original_filename') for data in parsed_data
+        if data.get('original_filename')
+    )
     
     for file in files:
         if file.filename == '':
             continue
             
-        if not file.filename.endswith(('.xlsx', '.xls')):
+        if not is_allowed_excel_file(file.filename):
             results.append({
                 'filename': file.filename,
                 'success': False,
-                'message': '文件格式不正确，仅支持.xlsx和.xls格式'
+                'message': '文件格式不正确，仅支持.xlsx格式'
             })
             continue
         
         try:
-            filename = secure_filename(file.filename)
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+            filename = normalize_upload_filename(file.filename)
+            filepath = safe_join_storage(app.config['UPLOAD_FOLDER'], filename, ALLOWED_EXCEL_EXTENSIONS)
             
             # 检查文件是否已存在
             if filename in existing_files:
                 # 文件已存在，先删除旧数据
                 parsed_data = [data for data in parsed_data 
-                             if not (filename in data.get('original_filename', '') or 
-                                   data.get('project_name', '') in filename or 
-                                   filename.replace('.xlsx', '').replace('.xls', '') in data.get('project_name', ''))]
+                             if data.get('original_filename') != filename]
             
             file.save(filepath)
             
@@ -182,6 +255,9 @@ def parse_excel(filepath, filename):
         
         # 标准化状态
         status = normalize_status(status)
+        if status not in VALID_STATUSES:
+            print(f'警告: 第{row}行的问题状态"{status}"不在有效范围内，已跳过')
+            continue
         
         # 解析时间
         if isinstance(create_time, datetime):
@@ -252,7 +328,7 @@ def extract_project_name(filename, worksheet):
                 return str(project_value).strip()
     
     # 使用文件名（去除扩展名）
-    return filename.replace('.xlsx', '').replace('.xls', '')
+    return os.path.splitext(filename)[0]
 
 def normalize_status(status):
     """标准化状态值"""
@@ -305,13 +381,13 @@ def generate_status_report():
         
         # 生成文件名
         if custom_filename:
-            filename = sanitize_filename(custom_filename) + '.xlsx'
+            filename = build_report_filename(custom_filename)
         elif len(parsed_data) == 1:
-            filename = f'{parsed_data[0]["project_name"]}项目问题单状态统计.xlsx'
+            filename = build_report_filename(f'{parsed_data[0]["project_name"]}项目问题单状态统计')
         else:
-            filename = '各项目问题单状态统计.xlsx'
+            filename = build_report_filename('各项目问题单状态统计')
         
-        filepath = os.path.join(output_dir, filename)
+        filepath = safe_join_storage(output_dir, filename, ALLOWED_EXCEL_EXTENSIONS)
         
         # 创建Excel报告
         create_status_excel(stats, filepath, final_chart_title, colors)
@@ -503,22 +579,22 @@ def generate_overdue_report():
         
         # 生成open问题单超期统计文件名
         if open_custom_filename:
-            open_filename = sanitize_filename(open_custom_filename) + '.xlsx'
+            open_filename = build_report_filename(open_custom_filename)
         elif len(parsed_data) == 1:
-            open_filename = f'{parsed_data[0]["project_name"]}项目open问题单超期统计.xlsx'
+            open_filename = build_report_filename(f'{parsed_data[0]["project_name"]}项目open问题单超期统计')
         else:
-            open_filename = '各项目open问题单超期统计.xlsx'
+            open_filename = build_report_filename('各项目open问题单超期统计')
         
         # 生成tracking问题单超期统计文件名
         if tracking_custom_filename:
-            tracking_filename = sanitize_filename(tracking_custom_filename) + '.xlsx'
+            tracking_filename = build_report_filename(tracking_custom_filename)
         elif len(parsed_data) == 1:
-            tracking_filename = f'{parsed_data[0]["project_name"]}项目tracking问题单超期统计.xlsx'
+            tracking_filename = build_report_filename(f'{parsed_data[0]["project_name"]}项目tracking问题单超期统计')
         else:
-            tracking_filename = '各项目tracking问题单超期统计.xlsx'
+            tracking_filename = build_report_filename('各项目tracking问题单超期统计')
         
-        open_filepath = os.path.join(output_dir, open_filename)
-        tracking_filepath = os.path.join(output_dir, tracking_filename)
+        open_filepath = safe_join_storage(output_dir, open_filename, ALLOWED_EXCEL_EXTENSIONS)
+        tracking_filepath = safe_join_storage(output_dir, tracking_filename, ALLOWED_EXCEL_EXTENSIONS)
         
         # 创建Excel报告
         create_overdue_excel(open_stats, open_filepath, final_open_chart_title, open_thresholds, open_colors)
@@ -744,6 +820,8 @@ def calculate_single_project_statistics():
         for issue in issues:
             assignee = issue['assignee']
             status = issue['status']
+            if status not in VALID_STATUSES:
+                continue
             
             if assignee not in assignee_stats:
                 assignee_stats[assignee] = {'open': 0, 'tracking': 0, 'closed': 0}
@@ -788,6 +866,8 @@ def calculate_closure_rate_statistics():
                 continue
             
             status = issue['status']
+            if status not in VALID_STATUSES:
+                continue
             
             if issue_level not in level_stats:
                 level_stats[issue_level] = {'open': 0, 'tracking': 0, 'closed': 0}
@@ -803,10 +883,14 @@ def calculate_closure_rate_statistics():
 @app.route('/download/<filename>')
 def download_file(filename):
     """下载生成的报告文件"""
-    filepath = os.path.join(app.config['OUTPUT_FOLDER'], filename)
+    try:
+        filepath = safe_join_storage(app.config['OUTPUT_FOLDER'], filename, ALLOWED_EXCEL_EXTENSIONS)
+    except ValueError:
+        return jsonify({'success': False, 'message': '文件名不合法'}), 400
+    
     if os.path.exists(filepath):
         return send_file(filepath, as_attachment=True)
-    return jsonify({'success': False, 'message': '文件不存在'})
+    return jsonify({'success': False, 'message': '文件不存在'}), 404
 
 @app.route('/get_uploaded_files', methods=['GET'])
 def get_uploaded_files():
@@ -817,8 +901,8 @@ def get_uploaded_files():
         
         if os.path.exists(upload_folder):
             for filename in os.listdir(upload_folder):
-                if filename.endswith(('.xlsx', '.xls')):
-                    filepath = os.path.join(upload_folder, filename)
+                if is_allowed_excel_file(filename):
+                    filepath = safe_join_storage(upload_folder, filename, ALLOWED_EXCEL_EXTENSIONS)
                     file_size = os.path.getsize(filepath)
                     file_time = os.path.getmtime(filepath)
                     
@@ -834,7 +918,7 @@ def get_uploaded_files():
                     # 如果没有找到，尝试从文件名提取项目名称
                     if not project_name:
                         match = re.search(r'(.+?)研发测试问题', filename)
-                        project_name = match.group(1).replace('【', '').replace('】', '') if match else filename.replace('.xlsx', '').replace('.xls', '')
+                        project_name = match.group(1).replace('【', '').replace('】', '') if match else os.path.splitext(filename)[0]
                     
                     files.append({
                         'filename': filename,
@@ -866,7 +950,10 @@ def delete_file():
         if not filename:
             return jsonify({'success': False, 'message': '文件名不能为空'})
         
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        try:
+            filepath = safe_join_storage(app.config['UPLOAD_FOLDER'], filename, ALLOWED_EXCEL_EXTENSIONS)
+        except ValueError:
+            return jsonify({'success': False, 'message': '文件名不合法'}), 400
         
         if not os.path.exists(filepath):
             return jsonify({'success': False, 'message': '文件不存在'})
@@ -875,11 +962,9 @@ def delete_file():
         
         # 同时从内存中移除对应的数据
         global parsed_data
-        # 更精确的匹配：通过original_filename或文件名匹配
+        # 精确匹配原始文件名，避免项目名包含关系导致误删其他文件的数据
         parsed_data = [data for data in parsed_data 
-                      if not (data.get('original_filename') == filename or
-                            filename in data.get('project_name', '') or
-                            data.get('project_name', '') in filename.replace('.xlsx', '').replace('.xls', ''))]
+                      if data.get('original_filename') != filename]
         
         return jsonify({
             'success': True,
@@ -900,8 +985,8 @@ def clear_all_files():
         upload_folder = app.config['UPLOAD_FOLDER']
         if os.path.exists(upload_folder):
             for filename in os.listdir(upload_folder):
-                if filename.endswith(('.xlsx', '.xls')):
-                    filepath = os.path.join(upload_folder, filename)
+                if is_allowed_excel_file(filename):
+                    filepath = safe_join_storage(upload_folder, filename, ALLOWED_EXCEL_EXTENSIONS)
                     remove_file_safely(filepath)
                     deleted_count += 1
         

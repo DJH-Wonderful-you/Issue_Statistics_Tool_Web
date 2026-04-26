@@ -63,10 +63,10 @@
                                     <path d="M10 42L10 50C10 52.2091 11.7909 54 14 54L50 54C52.2091 54 54 52.2091 54 50L54 42" stroke="#6B7FED" stroke-width="3" stroke-linecap="round"/>
                                 </svg>
                                 <p class="upload-text">拖拽Excel文件或文件夹到此处</p>
-                                <p class="upload-hint">支持 .xlsx 和 .xls 格式</p>
+                                <p class="upload-hint">支持 .xlsx 格式</p>
                                 
                                 <div class="upload-buttons">
-                                    <input type="file" id="file-input" multiple accept=".xlsx,.xls" style="display: none;">
+                                    <input type="file" id="file-input" multiple accept=".xlsx,.XLSX" style="display: none;">
                                     <input type="file" id="folder-input" webkitdirectory directory multiple style="display: none;">
                                     <button class="btn btn-primary" id="select-file-btn">
                                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1035,7 +1035,7 @@
 
                         <h3>功能说明</h3>
                         <ul>
-                            <li><strong>Excel文件上传：</strong>支持拖拽或点击选择单个或多个Excel文件（.xlsx/.xls格式）</li>
+                            <li><strong>Excel文件上传：</strong>支持拖拽或点击选择单个或多个Excel文件（.xlsx格式）</li>
                             <li><strong>自动识别项目：</strong>从文件名或表格内容中自动提取项目名称</li>
                             <li><strong>状态统计：</strong>统计各项目中open、tracking、closed状态的问题单数量</li>
                             <li><strong>open超期统计：</strong>按责任人统计超期的open问题单，支持自定义超期阈值</li>
