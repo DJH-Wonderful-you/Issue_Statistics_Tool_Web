@@ -131,6 +131,7 @@ let savedSettings = null;
 
 // 全局数据存储
 let globalData = null;
+let globalDataKey = '';
 let closureRateCharts = [];
 let closureRateRenderToken = 0;
 
@@ -206,9 +207,11 @@ function initSubTabs() {
     const subTabBtns = document.querySelectorAll('.sub-tab-btn');
     
     subTabBtns.forEach(btn => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', (event) => {
+            event.preventDefault();
             const subtabName = btn.dataset.subtab;
             const parentTab = btn.closest('.tab-content');
+            const restoreScroll = preserveCurrentScroll(parentTab);
             
             // 只在当前父标签页内切换子标签
             const siblingBtns = parentTab.querySelectorAll('.sub-tab-btn');
@@ -222,7 +225,14 @@ function initSubTabs() {
             
             // 如果是数据可视化子标签，加载对应的图表
             if (subtabName.startsWith('viz-')) {
-                loadVisualization();
+                if (renderCachedVisualizationSubTab()) {
+                    restoreScroll();
+                } else {
+                    loadVisualization({ preserveScroll: true, scrollContainer: parentTab })
+                        .finally(restoreScroll);
+                }
+            } else {
+                restoreScroll();
             }
         });
     });
@@ -262,13 +272,17 @@ function activateMainTab(tabName, options = {}) {
     }
 }
 
-function activateSubTab(subtabName) {
+function activateSubTab(subtabName, options = {}) {
     const targetContent = document.getElementById(subtabName);
     if (!targetContent) {
         return;
     }
 
     const parentTab = targetContent.closest('.tab-content');
+    const shouldPreserveScroll = options.preserveScroll !== false;
+    const restoreScroll = shouldPreserveScroll
+        ? preserveCurrentScroll(parentTab)
+        : () => {};
     parentTab.querySelectorAll('.sub-tab-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.subtab === subtabName);
     });
@@ -277,7 +291,14 @@ function activateSubTab(subtabName) {
     });
 
     if (subtabName.startsWith('viz-')) {
-        loadVisualization();
+        if (renderCachedVisualizationSubTab()) {
+            restoreScroll();
+        } else {
+            loadVisualization({ preserveScroll: shouldPreserveScroll, scrollContainer: parentTab })
+                .finally(restoreScroll);
+        }
+    } else {
+        restoreScroll();
     }
 }
 
@@ -301,7 +322,7 @@ function goToSubTab(tabName, subtabName) {
     }
 
     activateMainTab(tabName, { loadVisualization: false });
-    activateSubTab(subtabName);
+    activateSubTab(subtabName, { preserveScroll: false });
     window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -1368,6 +1389,29 @@ function markSettingsAsModified() {
     settingsModified = true;
 }
 
+function preserveCurrentScroll(container) {
+    const scrollX = window.scrollX || window.pageXOffset || 0;
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+
+    if (container) {
+        const containerTop = container.getBoundingClientRect().top + scrollY;
+        const requiredHeight = scrollY + window.innerHeight - containerTop + 20;
+        const currentMinHeight = parseFloat(container.style.minHeight) || 0;
+        const targetMinHeight = Math.max(container.offsetHeight, currentMinHeight, requiredHeight);
+
+        if (targetMinHeight > currentMinHeight) {
+            container.style.minHeight = `${Math.ceil(targetMinHeight)}px`;
+        }
+    }
+
+    return () => {
+        window.scrollTo(scrollX, scrollY);
+        requestAnimationFrame(() => window.scrollTo(scrollX, scrollY));
+        setTimeout(() => window.scrollTo(scrollX, scrollY), 0);
+        setTimeout(() => window.scrollTo(scrollX, scrollY), 150);
+    };
+}
+
 function destroyChart(chartKey) {
     if (window[chartKey]) {
         window[chartKey].destroy();
@@ -1389,6 +1433,7 @@ function clearSingleProjectStats() {
 
 function clearVisualizationState() {
     globalData = null;
+    globalDataKey = '';
     destroyChart('statusChart');
     destroyChart('openOverdueChart');
     destroyChart('trackingOverdueChart');
@@ -1404,6 +1449,60 @@ function clearVisualizationState() {
     updateClosureRateProjectSelector({});
 }
 
+function getVisualizationDataKey() {
+    return JSON.stringify({
+        openThresholds: currentSettings.openThresholds,
+        trackingThresholds: currentSettings.trackingThresholds
+    });
+}
+
+function getActiveVisualizationSubTab() {
+    return document.querySelector('#visualization-tab .sub-tab-content.active')?.id || '';
+}
+
+function renderActiveVisualizationSubTab(data = globalData) {
+    if (!data || !data.success) {
+        return false;
+    }
+
+    switch (getActiveVisualizationSubTab()) {
+        case 'viz-single-project': {
+            const selectedProject = updateProjectSelector(data.projects);
+            if (selectedProject) {
+                renderSingleProjectStats(selectedProject);
+            } else {
+                clearSingleProjectStats();
+            }
+            return true;
+        }
+        case 'viz-status':
+            renderStatusChart(data.status_stats);
+            renderStatusTable(data.status_stats);
+            return true;
+        case 'viz-open-overdue':
+            renderOverdueChart('open', data.open_overdue_stats, data.open_thresholds);
+            renderOverdueTable('open', data.open_overdue_stats, data.open_thresholds);
+            return true;
+        case 'viz-tracking-overdue':
+            renderOverdueChart('tracking', data.tracking_overdue_stats, data.tracking_thresholds);
+            renderOverdueTable('tracking', data.tracking_overdue_stats, data.tracking_thresholds);
+            return true;
+        case 'viz-closure-rate':
+            updateClosureRateProjectSelector(data.closure_rate_stats);
+            return true;
+        default:
+            return false;
+    }
+}
+
+function renderCachedVisualizationSubTab() {
+    if (!globalData || globalDataKey !== getVisualizationDataKey()) {
+        return false;
+    }
+
+    return renderActiveVisualizationSubTab(globalData);
+}
+
 function refreshVisualizationAfterDataChange(clearOnly = false) {
     const isVisualizationActive = document.getElementById('visualization-tab')?.classList.contains('active');
     if (clearOnly) {
@@ -1412,11 +1511,16 @@ function refreshVisualizationAfterDataChange(clearOnly = false) {
         loadVisualization();
     } else {
         globalData = null;
+        globalDataKey = '';
     }
 }
 
 // 加载可视化数据
-async function loadVisualization() {
+async function loadVisualization(options = {}) {
+    const restoreScroll = options.preserveScroll
+        ? preserveCurrentScroll(options.scrollContainer || document.getElementById('visualization-tab'))
+        : null;
+
     try {
         const params = new URLSearchParams();
         currentSettings.openThresholds.forEach(t => params.append('open_thresholds[]', t));
@@ -1427,43 +1531,30 @@ async function loadVisualization() {
         
         if (data.success) {
             globalData = data;
-            
-            renderStatusChart(data.status_stats);
-            renderStatusTable(data.status_stats);
-            renderOverdueChart('open', data.open_overdue_stats, data.open_thresholds);
-            renderOverdueTable('open', data.open_overdue_stats, data.open_thresholds);
-            renderOverdueChart('tracking', data.tracking_overdue_stats, data.tracking_thresholds);
-            renderOverdueTable('tracking', data.tracking_overdue_stats, data.tracking_thresholds);
-            
-            // 更新项目选择器
-            updateProjectSelector(data.projects);
-            
-            // 渲染第一个项目的统计
-            if (data.projects && data.projects.length > 0) {
-                renderSingleProjectStats(data.projects[0]);
-            } else {
-                clearSingleProjectStats();
-            }
-            
-            // 更新问题关闭率项目选择器
-            updateClosureRateProjectSelector(data.closure_rate_stats);
+            globalDataKey = getVisualizationDataKey();
+            renderActiveVisualizationSubTab(data);
         } else {
             clearVisualizationState();
         }
     } catch (error) {
         addLog(`加载可视化数据出错: ${error.message}`, 'error');
         clearVisualizationState();
+    } finally {
+        if (restoreScroll) {
+            restoreScroll();
+        }
     }
 }
 
 // 更新项目选择器
 function updateProjectSelector(projects) {
     const selector = document.getElementById('project-selector');
+    const previousValue = selector.value;
     selector.innerHTML = '';
     
     if (!projects || projects.length === 0) {
         selector.innerHTML = '<option value="">暂无项目数据</option>';
-        return;
+        return '';
     }
     
     projects.forEach(project => {
@@ -1472,6 +1563,10 @@ function updateProjectSelector(projects) {
         option.textContent = project;
         selector.appendChild(option);
     });
+
+    const selectedProject = projects.includes(previousValue) ? previousValue : projects[0];
+    selector.value = selectedProject;
+    return selectedProject;
 }
 
 // 渲染状态统计图表
@@ -3438,6 +3533,7 @@ function renderClosureRateTable(levelStats) {
 // 更新问题关闭率项目选择器
 function updateClosureRateProjectSelector(closureRateStats) {
     const selector = document.getElementById('closure-rate-project-selector');
+    const previousValue = selector.value;
     selector.innerHTML = '';
     
     const projects = Object.keys(closureRateStats || {});
@@ -3447,7 +3543,7 @@ function updateClosureRateProjectSelector(closureRateStats) {
         selector.innerHTML = '<option value="">暂无问题级别数据</option>';
         document.getElementById('closure-rate-charts').innerHTML = '<p class="empty-hint">暂无问题级别数据，请确保Excel文件包含"问题级别"列</p>';
         document.querySelector('#closure-rate-table tbody').innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 20px; color: #999;">暂无问题级别数据</td></tr>';
-        return;
+        return '';
     }
     
     projects.forEach(project => {
@@ -3457,10 +3553,10 @@ function updateClosureRateProjectSelector(closureRateStats) {
         selector.appendChild(option);
     });
     
-    // 渲染第一个项目的数据
-    if (projects.length > 0) {
-        renderClosureRateStats(projects[0]);
-    }
+    const selectedProject = projects.includes(previousValue) ? previousValue : projects[0];
+    selector.value = selectedProject;
+    renderClosureRateStats(selectedProject);
+    return selectedProject;
 }
 
 // 重置问题关闭率设置

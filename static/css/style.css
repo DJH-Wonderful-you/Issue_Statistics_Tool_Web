@@ -1765,7 +1765,6 @@ table tbody tr:hover {
 
 .sub-tab-content {
     display: none;
-    animation: fadeIn 0.3s ease;
 }
 
 .sub-tab-content.active {
