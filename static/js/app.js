@@ -486,6 +486,9 @@ async function handleFileSelection(fileList) {
             data.results.forEach(result => {
                 if (result.success) {
                     addLog(`✓ ${result.filename}: ${result.message}`, 'success');
+                    (result.warnings || []).forEach(warning => {
+                        addLog(`⚠ ${result.filename}: ${warning}`, 'warning');
+                    });
                 } else {
                     addLog(`✗ ${result.filename}: ${result.message}`, 'error');
                 }
@@ -617,8 +620,30 @@ async function generateOverdueReport() {
 function loadSettings() {
     const saved = localStorage.getItem('issueToolSettings');
     if (saved) {
-        const loadedSettings = JSON.parse(saved);
-        currentSettings = { ...DEFAULT_SETTINGS, ...loadedSettings };
+        let loadedSettings = {};
+        try {
+            loadedSettings = JSON.parse(saved);
+        } catch (error) {
+            console.warn('已忽略损坏的设置缓存:', error);
+            localStorage.removeItem('issueToolSettings');
+        }
+        
+        currentSettings = {
+            ...DEFAULT_SETTINGS,
+            ...loadedSettings,
+            singleProjectColors: {
+                ...DEFAULT_SETTINGS.singleProjectColors,
+                ...(loadedSettings.singleProjectColors || {})
+            },
+            statusColors: {
+                ...DEFAULT_SETTINGS.statusColors,
+                ...(loadedSettings.statusColors || {})
+            },
+            closureRateColors: {
+                ...DEFAULT_SETTINGS.closureRateColors,
+                ...(loadedSettings.closureRateColors || {})
+            }
+        };
         
         // 加载输出设置
         if (currentSettings.statusFilename) {
@@ -2907,22 +2932,41 @@ function renderFileList(files) {
         fileItem.className = 'file-item';
         
         const issueCountText = file.issue_count > 0 ? file.issue_count : '未解析';
+        const fileInfo = document.createElement('div');
+        fileInfo.className = 'file-info';
         
-        fileItem.innerHTML = `
-            <div class="file-info">
-                <div class="file-icon">📄</div>
-                <div class="file-details">
-                    <div class="file-name">${file.filename}</div>
-                    <div class="file-meta">项目: ${file.project_name} | 问题单数: ${issueCountText}</div>
-                </div>
-            </div>
-            <button class="btn btn-danger btn-small delete-file-btn" data-filename="${file.filename}">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                </svg>
-            </button>
+        const fileIcon = document.createElement('div');
+        fileIcon.className = 'file-icon';
+        fileIcon.textContent = '📄';
+        
+        const fileDetails = document.createElement('div');
+        fileDetails.className = 'file-details';
+        
+        const fileName = document.createElement('div');
+        fileName.className = 'file-name';
+        fileName.textContent = file.filename;
+        
+        const fileMeta = document.createElement('div');
+        fileMeta.className = 'file-meta';
+        fileMeta.textContent = `项目: ${file.project_name} | 问题单数: ${issueCountText}`;
+        
+        fileDetails.appendChild(fileName);
+        fileDetails.appendChild(fileMeta);
+        fileInfo.appendChild(fileIcon);
+        fileInfo.appendChild(fileDetails);
+        
+        const deleteBtn = document.createElement('button');
+        deleteBtn.className = 'btn btn-danger btn-small delete-file-btn';
+        deleteBtn.dataset.filename = file.filename;
+        deleteBtn.innerHTML = `
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
         `;
+        
+        fileItem.appendChild(fileInfo);
+        fileItem.appendChild(deleteBtn);
         
         fileList.appendChild(fileItem);
     });

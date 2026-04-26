@@ -2,7 +2,7 @@ from flask import Flask, render_template, request, jsonify, send_file
 import os
 import sys
 import re
-from datetime import datetime
+from datetime import date, datetime
 from openpyxl import Workbook, load_workbook
 from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
@@ -114,6 +114,76 @@ def build_report_filename(base_name):
     safe_join_storage('.', filename, ALLOWED_EXCEL_EXTENSIONS)
     return filename
 
+def resolve_output_dir(output_dir):
+    """Validate and create the report output directory."""
+    folder = str(output_dir or app.config['OUTPUT_FOLDER']).strip().strip('"')
+    if not folder:
+        folder = app.config['OUTPUT_FOLDER']
+    if '\x00' in folder or re.search(r'[\x00-\x1f]', folder):
+        raise ValueError('输出目录不合法')
+    
+    if not os.path.isabs(folder):
+        path_parts = folder.replace('\\', '/').split('/')
+        if any(part == '..' for part in path_parts):
+            raise ValueError('输出目录不允许使用上级目录')
+    
+    folder_path = os.path.abspath(os.path.expanduser(folder))
+    os.makedirs(folder_path, exist_ok=True)
+    if not os.path.isdir(folder_path):
+        raise ValueError('输出目录不是有效文件夹')
+    
+    return folder_path
+
+def parse_issue_datetime(value):
+    """Parse common Excel and exported text date formats."""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time())
+    
+    text = str(value or '').strip()
+    if not text:
+        return None
+    
+    normalized = text.replace('T', ' ')
+    try:
+        parsed = datetime.fromisoformat(normalized.replace('Z', '+00:00'))
+        if parsed.tzinfo:
+            parsed = parsed.astimezone().replace(tzinfo=None)
+        return parsed
+    except ValueError:
+        pass
+    
+    date_formats = [
+        '%Y-%m-%d %H:%M:%S',
+        '%Y/%m/%d %H:%M:%S',
+        '%Y-%m-%d %H:%M',
+        '%Y/%m/%d %H:%M',
+        '%Y-%m-%d',
+        '%Y/%m/%d',
+        '%Y.%m.%d',
+        '%Y年%m月%d日',
+    ]
+    for date_format in date_formats:
+        try:
+            return datetime.strptime(text, date_format)
+        except ValueError:
+            continue
+    
+    return None
+
+def add_parse_warning(warnings, message, max_warnings=20):
+    """Record a parse warning for the UI while always printing it to the console."""
+    print(f'警告: {message}')
+    if len(warnings) < max_warnings:
+        warnings.append(message)
+    elif len(warnings) == max_warnings:
+        warnings.append('还有更多解析警告，已省略显示')
+
+def get_project_names():
+    """Return unique project names in a stable order."""
+    return sorted({data['project_name'] for data in parsed_data})
+
 def load_existing_files():
     """启动时加载已存在的文件"""
     global parsed_data
@@ -190,7 +260,8 @@ def upload_files():
             results.append({
                 'filename': filename,
                 'success': True,
-                'message': f'文件上传成功，解析到{data["total_issues"]}条问题单'
+                'message': f'文件上传成功，解析到{data["total_issues"]}条问题单',
+                'warnings': data.get('warnings', [])
             })
             
         except Exception as e:
@@ -245,6 +316,7 @@ def parse_excel(filepath, filename):
     
     # 解析数据
     issues = []
+    warnings = []
     for row in range(2, ws.max_row + 1):
         status = ws.cell(row, headers['status']).value
         assignee = ws.cell(row, headers['assignee']).value
@@ -256,20 +328,14 @@ def parse_excel(filepath, filename):
         # 标准化状态
         status = normalize_status(status)
         if status not in VALID_STATUSES:
-            print(f'警告: 第{row}行的问题状态"{status}"不在有效范围内，已跳过')
+            add_parse_warning(warnings, f'第{row}行的问题状态"{status}"不在有效范围内，已跳过')
             continue
         
         # 解析时间
-        if isinstance(create_time, datetime):
-            create_date = create_time
-        else:
-            try:
-                create_date = datetime.strptime(str(create_time), '%Y-%m-%d')
-            except:
-                try:
-                    create_date = datetime.strptime(str(create_time), '%Y/%m/%d')
-                except:
-                    continue
+        create_date = parse_issue_datetime(create_time)
+        if not create_date:
+            add_parse_warning(warnings, f'第{row}行的提单时间"{create_time}"无法识别，已跳过')
+            continue
         
         # 解析问题级别（如果存在）
         issue_level = None
@@ -280,7 +346,7 @@ def parse_excel(filepath, filename):
                 if level_str in ['提示', '一般', '严重', '致命']:
                     issue_level = level_str
                 else:
-                    print(f'警告: 第{row}行的问题级别"{level_str}"不在有效范围内，已跳过')
+                    add_parse_warning(warnings, f'第{row}行的问题级别"{level_str}"不在有效范围内，将不计入问题关闭率')
         
         issues.append({
             'status': status,
@@ -293,7 +359,8 @@ def parse_excel(filepath, filename):
         'project_name': project_name,
         'issues': issues,
         'total_issues': len(issues),
-        'has_issue_level': has_issue_level
+        'has_issue_level': has_issue_level,
+        'warnings': warnings
     }
     wb.close()
     return result
@@ -361,12 +428,14 @@ def generate_status_report():
     try:
         data = request.json
         custom_filename = data.get('filename', '')
-        output_dir = data.get('output_dir', app.config['OUTPUT_FOLDER'])
+        output_dir_raw = data.get('output_dir', app.config['OUTPUT_FOLDER'])
         chart_title = data.get('chart_title', '')
         colors = data.get('colors', {'open': '#FF0000', 'tracking': '#FFFF00', 'closed': '#808080'})
         
         if not parsed_data:
             return jsonify({'success': False, 'message': '没有可用的数据，请先上传文件'})
+        output_dir = resolve_output_dir(output_dir_raw)
+        project_names = get_project_names()
         
         # 统计数据
         stats = calculate_status_statistics()
@@ -374,16 +443,16 @@ def generate_status_report():
         # 生成图表标题
         if chart_title:
             final_chart_title = chart_title
-        elif len(parsed_data) == 1:
-            final_chart_title = f'{parsed_data[0]["project_name"]}项目问题单状态统计'
+        elif len(project_names) == 1:
+            final_chart_title = f'{project_names[0]}项目问题单状态统计'
         else:
             final_chart_title = '各项目问题单状态统计'
         
         # 生成文件名
         if custom_filename:
             filename = build_report_filename(custom_filename)
-        elif len(parsed_data) == 1:
-            filename = build_report_filename(f'{parsed_data[0]["project_name"]}项目问题单状态统计')
+        elif len(project_names) == 1:
+            filename = build_report_filename(f'{project_names[0]}项目问题单状态统计')
         else:
             filename = build_report_filename('各项目问题单状态统计')
         
@@ -404,7 +473,7 @@ def generate_status_report():
 
 def calculate_status_statistics():
     """计算状态统计数据"""
-    stats = []
+    project_stats = {}
     total_open = 0
     total_tracking = 0
     total_closed = 0
@@ -412,25 +481,29 @@ def calculate_status_statistics():
     for project_data in parsed_data:
         project_name = project_data['project_name']
         issues = project_data['issues']
+        stats = project_stats.setdefault(project_name, {
+            'project': project_name,
+            'open': 0,
+            'tracking': 0,
+            'closed': 0,
+            'total': 0
+        })
         
         open_count = sum(1 for issue in issues if issue['status'] == 'open')
         tracking_count = sum(1 for issue in issues if issue['status'] == 'tracking')
         closed_count = sum(1 for issue in issues if issue['status'] == 'closed')
         
-        stats.append({
-            'project': project_name,
-            'open': open_count,
-            'tracking': tracking_count,
-            'closed': closed_count,
-            'total': open_count + tracking_count + closed_count
-        })
+        stats['open'] += open_count
+        stats['tracking'] += tracking_count
+        stats['closed'] += closed_count
+        stats['total'] += open_count + tracking_count + closed_count
         
         total_open += open_count
         total_tracking += tracking_count
         total_closed += closed_count
     
     # 按项目名称字母顺序排序
-    stats.sort(key=lambda x: x['project'])
+    stats = sorted(project_stats.values(), key=lambda x: x['project'])
     
     return {
         'projects': stats,
@@ -544,7 +617,7 @@ def generate_overdue_report():
         data = request.json
         open_custom_filename = data.get('open_filename', '')
         tracking_custom_filename = data.get('tracking_filename', '')
-        output_dir = data.get('output_dir', app.config['OUTPUT_FOLDER'])
+        output_dir_raw = data.get('output_dir', app.config['OUTPUT_FOLDER'])
         open_thresholds = data.get('open_thresholds', [7, 15, 30])
         open_colors = data.get('open_colors', ['#FFFF00', '#FFA500', '#FF0000'])
         open_chart_title = data.get('open_chart_title', '')
@@ -554,6 +627,8 @@ def generate_overdue_report():
         
         if not parsed_data:
             return jsonify({'success': False, 'message': '没有可用的数据，请先上传文件'})
+        output_dir = resolve_output_dir(output_dir_raw)
+        project_names = get_project_names()
         
         # 统计open超期数据
         open_stats = calculate_overdue_statistics(open_thresholds, 'open')
@@ -564,32 +639,32 @@ def generate_overdue_report():
         # 生成open问题单超期统计图表标题
         if open_chart_title:
             final_open_chart_title = open_chart_title
-        elif len(parsed_data) == 1:
-            final_open_chart_title = f'{parsed_data[0]["project_name"]}项目open问题单超期统计'
+        elif len(project_names) == 1:
+            final_open_chart_title = f'{project_names[0]}项目open问题单超期统计'
         else:
             final_open_chart_title = '各项目open问题单超期统计'
         
         # 生成tracking问题单超期统计图表标题
         if tracking_chart_title:
             final_tracking_chart_title = tracking_chart_title
-        elif len(parsed_data) == 1:
-            final_tracking_chart_title = f'{parsed_data[0]["project_name"]}项目tracking问题单超期统计'
+        elif len(project_names) == 1:
+            final_tracking_chart_title = f'{project_names[0]}项目tracking问题单超期统计'
         else:
             final_tracking_chart_title = '各项目tracking问题单超期统计'
         
         # 生成open问题单超期统计文件名
         if open_custom_filename:
             open_filename = build_report_filename(open_custom_filename)
-        elif len(parsed_data) == 1:
-            open_filename = build_report_filename(f'{parsed_data[0]["project_name"]}项目open问题单超期统计')
+        elif len(project_names) == 1:
+            open_filename = build_report_filename(f'{project_names[0]}项目open问题单超期统计')
         else:
             open_filename = build_report_filename('各项目open问题单超期统计')
         
         # 生成tracking问题单超期统计文件名
         if tracking_custom_filename:
             tracking_filename = build_report_filename(tracking_custom_filename)
-        elif len(parsed_data) == 1:
-            tracking_filename = build_report_filename(f'{parsed_data[0]["project_name"]}项目tracking问题单超期统计')
+        elif len(project_names) == 1:
+            tracking_filename = build_report_filename(f'{project_names[0]}项目tracking问题单超期统计')
         else:
             tracking_filename = build_report_filename('各项目tracking问题单超期统计')
         
@@ -614,7 +689,7 @@ def generate_overdue_report():
 
 def calculate_overdue_statistics(thresholds, status='open'):
     """计算超期统计数据"""
-    stats = []
+    stats_by_assignee = {}
     current_date = datetime.now()
     
     for project_data in parsed_data:
@@ -625,28 +700,26 @@ def calculate_overdue_statistics(thresholds, status='open'):
         filtered_issues = [issue for issue in issues if issue['status'] == status]
         
         # 按责任人分组
-        assignee_stats = {}
         for issue in filtered_issues:
             assignee = issue['assignee']
             days_overdue = (current_date - issue['create_time']).days
             
-            if assignee not in assignee_stats:
-                assignee_stats[assignee] = {threshold: 0 for threshold in thresholds}
+            stats_key = (project_name, assignee)
+            if stats_key not in stats_by_assignee:
+                stats_by_assignee[stats_key] = {
+                    'project': project_name,
+                    'assignee': assignee,
+                    'counts': {threshold: 0 for threshold in thresholds}
+                }
             
             # 分类到对应的超期阈值
             for threshold in sorted(thresholds, reverse=True):
                 if days_overdue >= threshold:
-                    assignee_stats[assignee][threshold] += 1
+                    stats_by_assignee[stats_key]['counts'][threshold] += 1
                     break
-        
-        for assignee, counts in assignee_stats.items():
-            stats.append({
-                'project': project_name,
-                'assignee': assignee,
-                'counts': counts
-            })
     
     # 按项目名称字母顺序排序，同一项目内按责任人字母顺序排序
+    stats = list(stats_by_assignee.values())
     stats.sort(key=lambda x: (x['project'], x['assignee']))
     
     return stats
@@ -796,7 +869,7 @@ def get_statistics():
             'tracking_thresholds': tracking_thresholds,
             'single_project_stats': single_project_stats,
             'closure_rate_stats': closure_rate_stats,
-            'projects': [data['project_name'] for data in parsed_data]
+            'projects': get_project_names()
         })
         
     except Exception as e:
@@ -814,9 +887,13 @@ def calculate_single_project_statistics():
     for project_data in parsed_data:
         project_name = project_data['project_name']
         issues = project_data['issues']
+        project_entry = project_stats.setdefault(project_name, {
+            'assignees': {},
+            'total': {'open': 0, 'tracking': 0, 'closed': 0, 'total': 0}
+        })
+        assignee_stats = project_entry['assignees']
         
         # 按责任人分组统计
-        assignee_stats = {}
         for issue in issues:
             assignee = issue['assignee']
             status = issue['status']
@@ -827,20 +904,17 @@ def calculate_single_project_statistics():
                 assignee_stats[assignee] = {'open': 0, 'tracking': 0, 'closed': 0}
             
             assignee_stats[assignee][status] += 1
-        
-        # 计算总计
+    
+    for project_entry in project_stats.values():
+        assignee_stats = project_entry['assignees']
         total_open = sum(stats['open'] for stats in assignee_stats.values())
         total_tracking = sum(stats['tracking'] for stats in assignee_stats.values())
         total_closed = sum(stats['closed'] for stats in assignee_stats.values())
-        
-        project_stats[project_name] = {
-            'assignees': assignee_stats,
-            'total': {
-                'open': total_open,
-                'tracking': total_tracking,
-                'closed': total_closed,
-                'total': total_open + total_tracking + total_closed
-            }
+        project_entry['total'] = {
+            'open': total_open,
+            'tracking': total_tracking,
+            'closed': total_closed,
+            'total': total_open + total_tracking + total_closed
         }
     
     return project_stats
@@ -859,7 +933,7 @@ def calculate_closure_rate_statistics():
             continue
         
         # 按问题级别分组统计
-        level_stats = {}
+        level_stats = closure_rate_stats.setdefault(project_name, {})
         for issue in issues:
             issue_level = issue.get('issue_level')
             if not issue_level:
@@ -873,10 +947,12 @@ def calculate_closure_rate_statistics():
                 level_stats[issue_level] = {'open': 0, 'tracking': 0, 'closed': 0}
             
             level_stats[issue_level][status] += 1
-        
-        # 只保存有数据的项目
-        if level_stats:
-            closure_rate_stats[project_name] = level_stats
+    
+    closure_rate_stats = {
+        project: level_stats
+        for project, level_stats in closure_rate_stats.items()
+        if level_stats
+    }
     
     return closure_rate_stats
 
