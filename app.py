@@ -12,6 +12,8 @@ from openpyxl.utils import get_column_letter
 import json
 import webbrowser
 import threading
+import gc
+import time
 
 # 获取应用路径（支持打包后的路径）
 if getattr(sys, 'frozen', False):
@@ -124,6 +126,11 @@ def upload_files():
                 'success': False,
                 'message': f'文件解析失败: {str(e)}'
             })
+        finally:
+            try:
+                file.close()
+            except Exception:
+                pass
     
     return jsonify({'success': True, 'results': results})
 
@@ -131,6 +138,8 @@ def parse_excel(filepath, filename):
     """解析Excel文件"""
     wb = load_workbook(filepath, data_only=True)
     ws = wb.active
+    # openpyxl keeps the xlsx zip handle open on Windows unless it is closed.
+    wb.close()
     
     # 提取项目名称
     project_name = extract_project_name(filename, ws)
@@ -153,6 +162,7 @@ def parse_excel(filepath, filename):
     required = ['status', 'assignee', 'create_time']
     missing = [col for col in required if col not in headers]
     if missing:
+        wb.close()
         raise Exception(f'缺少必需列: {", ".join(missing)}')
     
     # 检查是否有问题级别列
@@ -203,12 +213,14 @@ def parse_excel(filepath, filename):
             'issue_level': issue_level
         })
     
-    return {
+    result = {
         'project_name': project_name,
         'issues': issues,
         'total_issues': len(issues),
         'has_issue_level': has_issue_level
     }
+    wb.close()
+    return result
 
 def extract_project_name(filename, worksheet):
     """从文件名或表格中提取项目名称"""
@@ -252,6 +264,20 @@ def normalize_status(status):
     elif 'closed' in status_str or 'close' in status_str:
         return 'closed'
     return status_str
+
+def remove_file_safely(filepath, retries=5, delay=0.2):
+    """Remove a file with a short retry window for Windows file locks."""
+    last_error = None
+    for _ in range(retries):
+        try:
+            gc.collect()
+            os.remove(filepath)
+            return
+        except PermissionError as e:
+            last_error = e
+            time.sleep(delay)
+    if last_error:
+        raise last_error
 
 @app.route('/generate_status_report', methods=['POST'])
 def generate_status_report():
@@ -845,7 +871,7 @@ def delete_file():
         if not os.path.exists(filepath):
             return jsonify({'success': False, 'message': '文件不存在'})
         
-        os.remove(filepath)
+        remove_file_safely(filepath)
         
         # 同时从内存中移除对应的数据
         global parsed_data
@@ -876,7 +902,7 @@ def clear_all_files():
             for filename in os.listdir(upload_folder):
                 if filename.endswith(('.xlsx', '.xls')):
                     filepath = os.path.join(upload_folder, filename)
-                    os.remove(filepath)
+                    remove_file_safely(filepath)
                     deleted_count += 1
         
         # 清空内存中的数据
@@ -906,7 +932,7 @@ if __name__ == '__main__':
     if is_frozen:
         # 打包后的环境：自动打开浏览器，不显示调试信息
         print('=' * 60)
-        print('研发测试问题统计工具 V1.5')
+        print('研发测试问题统计工具 V1.7')
         print('=' * 60)
         print('正在启动服务器...')
         print('服务器地址: http://127.0.0.1:5000')

@@ -1,5 +1,5 @@
 """
-研发测试问题统计工具 V1.6 - 打包脚本
+研发测试问题统计工具 V1.7 - 打包脚本
 使用虚拟环境中的 PyInstaller 进行打包
 """
 
@@ -11,8 +11,8 @@ from pathlib import Path
 
 # 项目信息
 APP_NAME = "研发测试问题统计工具"
-VERSION = "V1.6"
-RELEASE_DATE = "2026-01-16"
+VERSION = "V1.7"
+RELEASE_DATE = "2026-04-26"
 
 # 路径配置
 PROJECT_ROOT = Path(__file__).parent
@@ -20,7 +20,7 @@ VENV_PYTHON = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
 VENV_PYINSTALLER = PROJECT_ROOT / ".venv" / "Scripts" / "pyinstaller.exe"
 DIST_DIR = PROJECT_ROOT / "dist"
 BUILD_DIR = PROJECT_ROOT / "build"
-RELEASE_DIR = DIST_DIR / f"{APP_NAME}_V1.6_发布包"
+RELEASE_DIR = DIST_DIR / f"{APP_NAME}_{VERSION}_发布包"
 
 def print_header(text):
     """打印标题"""
@@ -245,6 +245,8 @@ def create_user_manual():
 - 自定义图表标题
 - 自定义状态颜色
 - 自定义超期阈值和颜色
+- 支持默认色板、默认配色方案和自定义配色方案
+- 支持从可视化页面与设置页面双向跳转
 - 支持板块重置和全局重置
 
 ## 设置说明
@@ -295,6 +297,7 @@ def create_user_manual():
 ### 5. 关闭程序
 - 关闭浏览器标签页不会关闭程序
 - 需要在控制台窗口中按 Ctrl+C 或直接关闭控制台窗口
+- 程序运行期间请勿关闭后台窗口，关闭后网页功能将无法使用
 
 ## 常见问题
 
@@ -391,7 +394,7 @@ def main():
         print_header("打包完成")
         print(f"✓ 发布包位置: {RELEASE_DIR}")
         print(f"✓ 可执行文件: {APP_NAME}.exe")
-        print(f"✓ 使用说明: 使用说明.txt")
+        print(f"✓ 使用说明: 使用说明.md")
         print(f"✓ 启动脚本: 启动工具.bat")
         print()
         print("现在可以将整个发布包文件夹打包成 ZIP 分发给用户")

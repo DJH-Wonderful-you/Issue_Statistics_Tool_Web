@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>研发测试问题统计工具 V1.6</title>
+    <title>研发测试问题统计工具 V1.7</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <!-- 使用本地JS库，避免内网环境无法访问CDN的问题 -->
     <script src="{{ url_for('static', filename='js/vendor/chart.min.js') }}"></script>
@@ -15,7 +15,7 @@
     <div class="container">
         <header>
             <h1>研发测试问题统计工具</h1>
-            <p class="version">版本号：V1.6 | 更新日期：2026-01-16</p>
+            <p class="version">版本号：V1.7 | 更新日期：2026-04-26</p>
         </header>
 
         <nav class="tabs">
@@ -41,6 +41,21 @@
                                 </svg>
                                 文件上传
                             </h2>
+
+                            <div class="upload-notice" role="alert" aria-label="上传前注意事项">
+                                <svg class="upload-notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                                    <line x1="12" y1="9" x2="12" y2="13"></line>
+                                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                                </svg>
+                                <div class="upload-notice-content">
+                                    <strong>上传前请注意</strong>
+                                    <ul>
+                                        <li>后台窗口不能关闭，关闭后网页功能将无法使用。</li>
+                                        <li>所上传文件需处于未加密状态。</li>
+                                    </ul>
+                                </div>
+                            </div>
                             
                             <div class="upload-area" id="upload-area">
                                 <svg class="upload-icon" viewBox="0 0 64 64" fill="none">
@@ -96,6 +111,13 @@
                                     </svg>
                                     生成超期统计报告
                                 </button>
+                                <button class="btn btn-secondary" onclick="goToSubTab('settings', 'settings-output')">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="3"></circle>
+                                        <path d="M12 1v6m0 6v6m8.66-9l-5.2 3M8.54 14l-5.2 3m13.32 0l-5.2-3M8.54 10l-5.2-3"></path>
+                                    </svg>
+                                    前往设置
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -138,6 +160,13 @@
                                 </select>
                             </div>
                             <div class="export-buttons">
+                                <button class="btn btn-secondary btn-small nav-link-btn" onclick="goToSubTab('settings', 'settings-single-project')">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="3"></circle>
+                                        <path d="M12 1v6m0 6v6m8.66-9l-5.2 3M8.54 14l-5.2 3m13.32 0l-5.2-3M8.54 10l-5.2-3"></path>
+                                    </svg>
+                                    前往设置
+                                </button>
                                 <button class="btn btn-primary btn-small" onclick="exportSection('single-project-section', '单项目问题单统计')">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                         <path d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/>
@@ -187,6 +216,13 @@
                         <div class="section-header">
                             <h2>问题单状态统计</h2>
                             <div class="export-buttons">
+                                <button class="btn btn-secondary btn-small nav-link-btn" onclick="goToSubTab('settings', 'settings-status')">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="3"></circle>
+                                        <path d="M12 1v6m0 6v6m8.66-9l-5.2 3M8.54 14l-5.2 3m13.32 0l-5.2-3M8.54 10l-5.2-3"></path>
+                                    </svg>
+                                    前往设置
+                                </button>
                                 <button class="btn btn-primary btn-small" onclick="exportSection('status-section', '问题单状态统计')">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                         <path d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/>
@@ -231,6 +267,13 @@
                         <div class="section-header">
                             <h2>open问题单超期统计</h2>
                             <div class="export-buttons">
+                                <button class="btn btn-secondary btn-small nav-link-btn" onclick="goToSubTab('settings', 'settings-open-overdue')">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="3"></circle>
+                                        <path d="M12 1v6m0 6v6m8.66-9l-5.2 3M8.54 14l-5.2 3m13.32 0l-5.2-3M8.54 10l-5.2-3"></path>
+                                    </svg>
+                                    前往设置
+                                </button>
                                 <button class="btn btn-primary btn-small" onclick="exportSection('open-overdue-section', 'open问题单超期统计')">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                         <path d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/>
@@ -267,6 +310,13 @@
                         <div class="section-header">
                             <h2>tracking问题单超期统计</h2>
                             <div class="export-buttons">
+                                <button class="btn btn-secondary btn-small nav-link-btn" onclick="goToSubTab('settings', 'settings-tracking-overdue')">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="3"></circle>
+                                        <path d="M12 1v6m0 6v6m8.66-9l-5.2 3M8.54 14l-5.2 3m13.32 0l-5.2-3M8.54 10l-5.2-3"></path>
+                                    </svg>
+                                    前往设置
+                                </button>
                                 <button class="btn btn-primary btn-small" onclick="exportSection('tracking-overdue-section', 'tracking问题单超期统计')">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                         <path d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/>
@@ -308,6 +358,13 @@
                                 </select>
                             </div>
                             <div class="export-buttons">
+                                <button class="btn btn-secondary btn-small nav-link-btn" onclick="goToSubTab('settings', 'settings-closure-rate')">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="3"></circle>
+                                        <path d="M12 1v6m0 6v6m8.66-9l-5.2 3M8.54 14l-5.2 3m13.32 0l-5.2-3M8.54 10l-5.2-3"></path>
+                                    </svg>
+                                    前往设置
+                                </button>
                                 <button class="btn btn-primary btn-small" onclick="exportSection('closure-rate-section', '问题关闭率')">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                         <path d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/>
@@ -483,15 +540,26 @@
                             </svg>
                             单项目问题单统计
                         </h2>
-                        <button class="btn btn-secondary btn-small" id="reset-single-project-btn">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
-                                <path d="M21 3v5h-5"></path>
-                                <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
-                                <path d="M3 21v-5h5"></path>
-                            </svg>
-                            重置为默认
-                        </button>
+                        <div class="section-header-actions">
+                            <button class="btn btn-primary btn-small nav-link-btn" onclick="goToSubTab('visualization', 'viz-single-project')">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 3v18h18"></path>
+                                    <path d="M18 17V9"></path>
+                                    <path d="M13 17V5"></path>
+                                    <path d="M8 17v-3"></path>
+                                </svg>
+                                查看可视化
+                            </button>
+                            <button class="btn btn-secondary btn-small" id="reset-single-project-btn">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
+                                    <path d="M21 3v5h-5"></path>
+                                    <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
+                                    <path d="M3 21v-5h5"></path>
+                                </svg>
+                                重置为默认
+                            </button>
+                        </div>
                     </div>
                     <p class="hint">设置单项目统计的颜色和图表标题（仅与可视化界面中的"单项目问题单统计"关联）</p>
                     
@@ -567,15 +635,26 @@
                             </svg>
                             问题单状态统计
                         </h2>
-                        <button class="btn btn-secondary btn-small" id="reset-status-btn">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
-                                <path d="M21 3v5h-5"></path>
-                                <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
-                                <path d="M3 21v-5h5"></path>
-                            </svg>
-                            重置为默认
-                        </button>
+                        <div class="section-header-actions">
+                            <button class="btn btn-primary btn-small nav-link-btn" onclick="goToSubTab('visualization', 'viz-status')">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 3v18h18"></path>
+                                    <path d="M18 17V9"></path>
+                                    <path d="M13 17V5"></path>
+                                    <path d="M8 17v-3"></path>
+                                </svg>
+                                查看可视化
+                            </button>
+                            <button class="btn btn-secondary btn-small" id="reset-status-btn">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
+                                    <path d="M21 3v5h-5"></path>
+                                    <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
+                                    <path d="M3 21v-5h5"></path>
+                                </svg>
+                                重置为默认
+                            </button>
+                        </div>
                     </div>
                     <p class="hint">设置问题单状态统计的颜色和图表标题（与可视化界面和导出Excel文件中的堆叠柱状图关联）</p>
                     
@@ -638,15 +717,26 @@
                             </svg>
                             open问题单超期统计
                         </h2>
-                        <button class="btn btn-secondary btn-small" id="reset-open-section-btn">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
-                                <path d="M21 3v5h-5"></path>
-                                <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
-                                <path d="M3 21v-5h5"></path>
-                            </svg>
-                            重置为默认
-                        </button>
+                        <div class="section-header-actions">
+                            <button class="btn btn-primary btn-small nav-link-btn" onclick="goToSubTab('visualization', 'viz-open-overdue')">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 3v18h18"></path>
+                                    <path d="M18 17V9"></path>
+                                    <path d="M13 17V5"></path>
+                                    <path d="M8 17v-3"></path>
+                                </svg>
+                                查看可视化
+                            </button>
+                            <button class="btn btn-secondary btn-small" id="reset-open-section-btn">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
+                                    <path d="M21 3v5h-5"></path>
+                                    <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
+                                    <path d="M3 21v-5h5"></path>
+                                </svg>
+                                重置为默认
+                            </button>
+                        </div>
                     </div>
                     <p class="hint">设置open问题单超期统计的颜色、阈值和图表标题（与可视化界面和导出Excel文件中的堆叠柱状图关联）</p>
                     
@@ -718,15 +808,26 @@
                             </svg>
                             tracking问题单超期统计
                         </h2>
-                        <button class="btn btn-secondary btn-small" id="reset-tracking-section-btn">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
-                                <path d="M21 3v5h-5"></path>
-                                <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
-                                <path d="M3 21v-5h5"></path>
-                            </svg>
-                            重置为默认
-                        </button>
+                        <div class="section-header-actions">
+                            <button class="btn btn-primary btn-small nav-link-btn" onclick="goToSubTab('visualization', 'viz-tracking-overdue')">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 3v18h18"></path>
+                                    <path d="M18 17V9"></path>
+                                    <path d="M13 17V5"></path>
+                                    <path d="M8 17v-3"></path>
+                                </svg>
+                                查看可视化
+                            </button>
+                            <button class="btn btn-secondary btn-small" id="reset-tracking-section-btn">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
+                                    <path d="M21 3v5h-5"></path>
+                                    <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
+                                    <path d="M3 21v-5h5"></path>
+                                </svg>
+                                重置为默认
+                            </button>
+                        </div>
                     </div>
                     <p class="hint">设置tracking问题单超期统计的颜色、阈值和图表标题（与可视化界面和导出Excel文件中的堆叠柱状图关联）</p>
                     
@@ -798,15 +899,26 @@
                             </svg>
                             问题关闭率
                         </h2>
-                        <button class="btn btn-secondary btn-small" id="reset-closure-rate-btn">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
-                                <path d="M21 3v5h-5"></path>
-                                <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
-                                <path d="M3 21v-5h5"></path>
-                            </svg>
-                            重置为默认
-                        </button>
+                        <div class="section-header-actions">
+                            <button class="btn btn-primary btn-small nav-link-btn" onclick="goToSubTab('visualization', 'viz-closure-rate')">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 3v18h18"></path>
+                                    <path d="M18 17V9"></path>
+                                    <path d="M13 17V5"></path>
+                                    <path d="M8 17v-3"></path>
+                                </svg>
+                                查看可视化
+                            </button>
+                            <button class="btn btn-secondary btn-small" id="reset-closure-rate-btn">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
+                                    <path d="M21 3v5h-5"></path>
+                                    <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
+                                    <path d="M3 21v-5h5"></path>
+                                </svg>
+                                重置为默认
+                            </button>
+                        </div>
                     </div>
                     <p class="hint">设置问题关闭率统计的自定义标题（仅与可视化界面中的"问题关闭率"关联）</p>
                     
@@ -847,6 +959,13 @@
                 <div class="changelog-section" id="changelog-section">
                     <h2 id="changelog-title">更新日志</h2>
                     <div class="changelog-list">
+                        <div class="changelog-item" onclick="showChangelogDetail('v1.7')">
+                            <div class="changelog-header">
+                                <h3>V1.7</h3>
+                                <span class="changelog-date">2026年4月26日</span>
+                            </div>
+                            <p class="changelog-summary">新增上传提示、可视化与设置双向跳转、默认色板和通用配色方案，修复上传文件删除占用问题</p>
+                        </div>
                         <div class="changelog-item" onclick="showChangelogDetail('v1.6')">
                             <div class="changelog-header">
                                 <h3>V1.6</h3>
@@ -910,9 +1029,9 @@
                     <h2>关于研发测试问题统计工具</h2>
                     <div class="about-content">
                         <h3>版本信息</h3>
-                        <p><strong>版本号：</strong>V1.6</p>
+                        <p><strong>版本号：</strong>V1.7</p>
                         <p><strong>开发人员：</strong>邓景华</p>
-                        <p><strong>更新日期：</strong>2026年1月16日</p>
+                        <p><strong>更新日期：</strong>2026年4月26日</p>
 
                         <h3>功能说明</h3>
                         <ul>
@@ -926,7 +1045,9 @@
                             <li><strong>Excel报告生成：</strong>生成包含表格和图表的Excel统计报告</li>
                             <li><strong>Web可视化：</strong>在浏览器中直接查看统计图表和表格</li>
                             <li><strong>分板块导出：</strong>支持将每个统计板块单独导出为PDF或PNG图片</li>
+                            <li><strong>可视化与设置双向跳转：</strong>支持在数据可视化子页面和对应设置子页面之间快速切换</li>
                             <li><strong>灵活的设置选项：</strong>支持自定义文件名、输出目录、图表标题、状态颜色、超期阈值和颜色</li>
+                            <li><strong>配色方案管理：</strong>支持默认色板、状态/阈值默认配色和自定义配色保存</li>
                             <li><strong>板块重置功能：</strong>可以单独重置每个设置板块或一键重置全部设置</li>
                         </ul>
 
@@ -935,6 +1056,7 @@
                             <li>在"文件上传"标签页中上传Excel文件</li>
                             <li>Excel文件需包含"问题状态"、"责任人"、"提单时间"三列，可选包含"问题级别"列</li>
                             <li>上传成功后，可在"设置"中调整图表标题、状态颜色和超期阈值</li>
+                            <li>可在"设置"中应用默认配色，或将当前颜色保存为自定义配色</li>
                             <li>点击"生成状态统计报告"或"生成超期统计报告"按钮生成Excel文件</li>
                             <li>在"数据可视化"标签页中查看图表和表格</li>
                             <li>可对每个统计板块单独导出为PDF或PNG格式</li>
@@ -943,6 +1065,8 @@
                         <h3>注意事项</h3>
                         <ul>
                             <li>本工具完全在本地运行，不会上传数据到外部服务器</li>
+                            <li>程序运行期间请勿关闭后台窗口，关闭后网页功能将无法使用</li>
+                            <li>所上传的 Excel 文件需处于未加密状态</li>
                             <li>Excel文件名建议使用"【项目名称】研发测试问题"格式</li>
                             <li>问题状态应为open、tracking或closed之一</li>
                             <li>问题级别应为提示、一般、严重或致命之一（可选列）</li>
@@ -953,6 +1077,34 @@
                 </div>
             </div>
         </main>
+    </div>
+
+    <div class="version-modal-overlay" id="version-modal-overlay" aria-hidden="true">
+        <div class="version-modal" role="dialog" aria-modal="true" aria-labelledby="version-modal-title">
+            <div class="version-modal-header">
+                <div>
+                    <span class="version-modal-badge">V1.7</span>
+                    <h2 id="version-modal-title">本次更新内容</h2>
+                </div>
+                <button class="version-modal-close" id="version-modal-close" type="button" aria-label="关闭">×</button>
+            </div>
+            <div class="version-modal-body">
+                <ul>
+                    <li>上传页面增加了明显提示，提醒不要关闭后台窗口，上传文件也需要是未加密的 Excel 文件。</li>
+                    <li>修复了上传文件后，在网页里删除或清空文件时可能失败的问题。</li>
+                    <li>数据可视化页面和对应的设置页面之间，现在可以一键来回切换。</li>
+                    <li>颜色设置增加了“默认色板”，可以直接从常用颜色中选择。</li>
+                    <li>状态颜色和阈值颜色增加了默认配色，也可以把自己当前使用的颜色保存成自定义配色。</li>
+                </ul>
+            </div>
+            <label class="version-modal-option">
+                <input type="checkbox" id="version-modal-dont-show">
+                不再提醒
+            </label>
+            <div class="version-modal-actions">
+                <button class="btn btn-primary" id="version-modal-ok" type="button">我知道了</button>
+            </div>
+        </div>
     </div>
 
     <script src="{{ url_for('static', filename='js/app.js') }}"></script>

@@ -80,6 +80,51 @@ const DEFAULT_SETTINGS = {
     }
 };
 
+const DEFAULT_COLOR_PALETTE_GROUPS = [
+    {
+        name: '灰阶',
+        colors: ['#FFFFFF', '#F2F2F2', '#D9D9D9', '#BFBFBF', '#808080', '#595959', '#404040', '#000000']
+    },
+    {
+        name: '标准色',
+        colors: ['#C00000', '#FF0000', '#FFC000', '#FFFF00', '#92D050', '#00B050', '#00B0F0', '#0070C0', '#7030A0']
+    },
+    {
+        name: '浅色',
+        colors: ['#F4CCCC', '#FCE5CD', '#FFF2CC', '#D9EAD3', '#D0E0E3', '#CFE2F3', '#D9D2E9', '#EADCF8', '#FCE4D6']
+    },
+    {
+        name: '深色',
+        colors: ['#990000', '#E06666', '#F6B26B', '#FFD966', '#93C47D', '#76A5AF', '#6FA8DC', '#8E7CC3', '#C27BA0']
+    }
+];
+
+const BUILTIN_COLOR_SCHEMES = {
+    status: [
+        {
+            name: '默认配色一',
+            colors: ['#F58726', '#F0C000', '#DCDFE4']
+        },
+        {
+            name: '默认配色二（当前默认）',
+            colors: ['#FF0000', '#FFFF00', '#808080']
+        }
+    ],
+    threshold: [
+        {
+            name: '默认配色',
+            colors: ['#FFFF00', '#FFA500', '#FF0000']
+        }
+    ]
+};
+
+const CUSTOM_COLOR_SCHEME_KEYS = {
+    status: 'issueToolStatusColorSchemes',
+    threshold: 'issueToolThresholdColorSchemes'
+};
+
+const VERSION_NOTICE_KEY = 'issueToolHideV17Notice';
+
 // 设置页面状态跟踪
 let settingsModified = false;
 let savedSettings = null;
@@ -98,9 +143,13 @@ document.addEventListener('DOMContentLoaded', function() {
     initButtons();
     loadSettings();
     renderThresholds();
+    initColorPalettes();
+    initColorSchemeControls();
+    document.addEventListener('click', closeColorPalettes);
     loadFileList();
     addLog('系统已启动，准备就绪', 'info');
     initStickyLog();
+    initVersionNotice();
 });
 
 // 标签页切换
@@ -186,61 +235,120 @@ function initSubTabs() {
     });
 }
 
+function activateMainTab(tabName, options = {}) {
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === tabName);
+    });
+
+    document.querySelectorAll('.tab-content').forEach(content => {
+        content.classList.remove('active');
+    });
+
+    const targetTab = document.getElementById(`${tabName}-tab`);
+    if (targetTab) {
+        targetTab.classList.add('active');
+    }
+
+    if (tabName === 'visualization' && options.loadVisualization !== false) {
+        loadVisualization();
+    }
+
+    if (tabName === 'upload') {
+        setTimeout(() => {
+            initStickyLog();
+        }, 100);
+    }
+}
+
+function activateSubTab(subtabName) {
+    const targetContent = document.getElementById(subtabName);
+    if (!targetContent) {
+        return;
+    }
+
+    const parentTab = targetContent.closest('.tab-content');
+    parentTab.querySelectorAll('.sub-tab-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.subtab === subtabName);
+    });
+    parentTab.querySelectorAll('.sub-tab-content').forEach(content => {
+        content.classList.toggle('active', content.id === subtabName);
+    });
+
+    if (subtabName.startsWith('viz-')) {
+        loadVisualization();
+    }
+}
+
+function goToSubTab(tabName, subtabName) {
+    const currentTabBtn = document.querySelector('.tab-btn.active');
+    const currentTab = currentTabBtn ? currentTabBtn.dataset.tab : '';
+
+    if (currentTab === 'settings' && settingsModified && tabName !== 'settings') {
+        const confirmLeave = confirm('您有未保存的设置修改，确定要离开设置页面吗？\n\n点击"确定"离开（修改将丢失）\n点击"取消"留在设置页面');
+
+        if (!confirmLeave) {
+            return;
+        }
+
+        if (savedSettings) {
+            currentSettings = JSON.parse(JSON.stringify(savedSettings));
+            renderThresholds();
+            loadSettings();
+        }
+        settingsModified = false;
+    }
+
+    activateMainTab(tabName, { loadVisualization: false });
+    activateSubTab(subtabName);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 // 初始化操作日志的粘性定位
 function initStickyLog() {
     const uploadRight = document.querySelector('.upload-right');
-    const uploadLayout = document.querySelector('.upload-layout');
-    
-    if (!uploadRight || !uploadLayout) {
+    if (!uploadRight) {
         return;
     }
-    
-    let logInitialTop = null;
-    let logInitialLeft = null;
-    let logInitialWidth = null;
-    
-    function updateStickyLog() {
-        const uploadTab = document.getElementById('upload-tab');
-        if (!uploadTab || !uploadTab.classList.contains('active')) {
-            return;
-        }
-        
-        if (logInitialTop === null || window.innerWidth <= 768) {
-            const rect = uploadRight.getBoundingClientRect();
-            const layoutRect = uploadLayout.getBoundingClientRect();
-            logInitialTop = rect.top + window.scrollY;
-            logInitialLeft = rect.left;
-            logInitialWidth = rect.width;
-        }
-        
-        if (window.innerWidth <= 768) {
-            uploadRight.classList.remove('sticky');
-            uploadRight.style.width = '';
-            uploadRight.style.left = '';
-            return;
-        }
-        
-        const scrollTop = window.scrollY;
-        const stickyThreshold = logInitialTop - 20;
-        
-        if (scrollTop >= stickyThreshold) {
-            uploadRight.classList.add('sticky');
-            uploadRight.style.width = logInitialWidth + 'px';
-            uploadRight.style.left = logInitialLeft + 'px';
-        } else {
-            uploadRight.classList.remove('sticky');
-            uploadRight.style.width = '';
-            uploadRight.style.left = '';
-        }
+
+    uploadRight.classList.remove('sticky');
+    uploadRight.style.width = '';
+    uploadRight.style.left = '';
+}
+
+function initVersionNotice() {
+    const overlay = document.getElementById('version-modal-overlay');
+    const closeBtn = document.getElementById('version-modal-close');
+    const okBtn = document.getElementById('version-modal-ok');
+    const dontShowCheckbox = document.getElementById('version-modal-dont-show');
+
+    if (!overlay || localStorage.getItem(VERSION_NOTICE_KEY) === 'true') {
+        return;
     }
-    
-    window.addEventListener('scroll', updateStickyLog);
-    window.addEventListener('resize', () => {
-        logInitialTop = null;
-        updateStickyLog();
+
+    function closeNotice() {
+        if (dontShowCheckbox && dontShowCheckbox.checked) {
+            localStorage.setItem(VERSION_NOTICE_KEY, 'true');
+        }
+        overlay.classList.remove('show');
+        overlay.setAttribute('aria-hidden', 'true');
+    }
+
+    setTimeout(() => {
+        overlay.classList.add('show');
+        overlay.setAttribute('aria-hidden', 'false');
+    }, 300);
+
+    if (closeBtn) {
+        closeBtn.addEventListener('click', closeNotice);
+    }
+    if (okBtn) {
+        okBtn.addEventListener('click', closeNotice);
+    }
+    overlay.addEventListener('click', event => {
+        if (event.target === overlay) {
+            closeNotice();
+        }
     });
-    
-    updateStickyLog();
 }
 
 // 初始化文件上传
@@ -574,6 +682,8 @@ function loadSettings() {
     settingsModified = false;
     
     initSettingsChangeListeners();
+    initColorPalettes();
+    initColorSchemeControls();
 }
 
 // 渲染阈值设置
@@ -622,6 +732,8 @@ function renderThresholdGroup(type, thresholds, colors) {
     }
     
     bindThresholdChangeListeners();
+    initColorPalettes(container);
+    initColorSchemeControls();
 }
 
 // 添加阈值
@@ -889,6 +1001,340 @@ function bindThresholdChangeListeners() {
     document.querySelectorAll('.threshold-color').forEach(input => {
         input.addEventListener('change', markSettingsAsModified);
     });
+}
+
+function initColorPalettes(root = document) {
+    root.querySelectorAll('input[type="color"]').forEach(input => {
+        if (input.dataset.paletteInitialized === 'true') {
+            updateColorPaletteState(input);
+            return;
+        }
+
+        input.dataset.paletteInitialized = 'true';
+
+        const palette = document.createElement('div');
+        palette.className = 'color-palette';
+        palette.setAttribute('aria-label', '默认色板');
+
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = 'color-palette-trigger';
+        trigger.textContent = '默认色板';
+        trigger.setAttribute('aria-haspopup', 'true');
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.addEventListener('click', (event) => {
+            event.stopPropagation();
+            const shouldOpen = !palette.classList.contains('open');
+            closeColorPalettes();
+            if (shouldOpen) {
+                positionColorPalette(palette);
+            }
+            palette.classList.toggle('open', shouldOpen);
+            trigger.setAttribute('aria-expanded', String(shouldOpen));
+        });
+        palette.appendChild(trigger);
+
+        const panel = document.createElement('div');
+        panel.className = 'color-palette-panel';
+        panel.addEventListener('click', event => event.stopPropagation());
+
+        DEFAULT_COLOR_PALETTE_GROUPS.forEach(group => {
+            const groupEl = document.createElement('div');
+            groupEl.className = 'color-palette-group';
+
+            const label = document.createElement('div');
+            label.className = 'color-palette-group-label';
+            label.textContent = group.name;
+            groupEl.appendChild(label);
+
+            const swatches = document.createElement('div');
+            swatches.className = 'color-palette-swatches';
+
+            group.colors.forEach(color => {
+                const swatch = document.createElement('button');
+                swatch.type = 'button';
+                swatch.className = 'color-swatch';
+                swatch.dataset.color = color;
+                swatch.style.backgroundColor = color;
+                swatch.title = color;
+                swatch.setAttribute('aria-label', `选择颜色 ${color}`);
+                swatch.addEventListener('click', () => {
+                    input.value = color;
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                    input.dispatchEvent(new Event('change', { bubbles: true }));
+                    updateColorPaletteState(input);
+                    closeColorPalettes();
+                });
+                swatches.appendChild(swatch);
+            });
+
+            groupEl.appendChild(swatches);
+            panel.appendChild(groupEl);
+        });
+
+        palette.appendChild(panel);
+        input.insertAdjacentElement('afterend', palette);
+
+        palette.addEventListener('mouseenter', () => positionColorPalette(palette));
+        palette.addEventListener('focusin', () => positionColorPalette(palette));
+        input.addEventListener('input', () => updateColorPaletteState(input));
+        input.addEventListener('change', () => updateColorPaletteState(input));
+        updateColorPaletteState(input);
+    });
+}
+
+function positionColorPalette(palette) {
+    const panel = palette.querySelector('.color-palette-panel');
+    const trigger = palette.querySelector('.color-palette-trigger');
+    if (!panel || !trigger) {
+        return;
+    }
+
+    palette.classList.remove('open-up');
+
+    const previousDisplay = panel.style.display;
+    const previousVisibility = panel.style.visibility;
+    const previousPointerEvents = panel.style.pointerEvents;
+    panel.style.display = 'block';
+    panel.style.visibility = 'hidden';
+    panel.style.pointerEvents = 'none';
+
+    const triggerRect = trigger.getBoundingClientRect();
+    const panelHeight = panel.offsetHeight;
+    const gap = 8;
+    const viewportPadding = 12;
+    const spaceBelow = window.innerHeight - triggerRect.bottom - gap - viewportPadding;
+    const spaceAbove = triggerRect.top - gap - viewportPadding;
+
+    panel.style.display = previousDisplay;
+    panel.style.visibility = previousVisibility;
+    panel.style.pointerEvents = previousPointerEvents;
+
+    if (spaceBelow < panelHeight && spaceAbove > spaceBelow) {
+        palette.classList.add('open-up');
+    }
+}
+
+function closeColorPalettes() {
+    document.querySelectorAll('.color-palette.open').forEach(palette => {
+        palette.classList.remove('open');
+        palette.classList.remove('open-up');
+        const trigger = palette.querySelector('.color-palette-trigger');
+        if (trigger) {
+            trigger.setAttribute('aria-expanded', 'false');
+        }
+    });
+}
+
+function updateColorPaletteState(input) {
+    const palette = input.nextElementSibling;
+    if (!palette || !palette.classList.contains('color-palette')) {
+        return;
+    }
+
+    const currentColor = input.value.toLowerCase();
+    palette.querySelectorAll('.color-swatch').forEach(swatch => {
+        swatch.classList.toggle('active', swatch.dataset.color.toLowerCase() === currentColor);
+    });
+}
+
+function refreshColorPalettes() {
+    document.querySelectorAll('input[type="color"]').forEach(updateColorPaletteState);
+}
+
+function initColorSchemeControls(root = document) {
+    root.querySelectorAll('.color-settings-group').forEach(group => {
+        ensureColorSchemePanel(group, 'status');
+    });
+
+    root.querySelectorAll('.threshold-settings-group').forEach(group => {
+        ensureColorSchemePanel(group, 'threshold');
+    });
+
+    renderAllColorSchemePanels();
+}
+
+function ensureColorSchemePanel(group, type) {
+    if (group.dataset.schemeInitialized === 'true') {
+        return;
+    }
+
+    group.dataset.schemeInitialized = 'true';
+    const panel = document.createElement('div');
+    panel.className = 'color-scheme-panel';
+    panel.dataset.schemeType = type;
+
+    const title = type === 'status' ? '状态配色方案' : '阈值配色方案';
+    panel.innerHTML = `
+        <div class="color-scheme-header">
+            <span class="color-scheme-title">${title}</span>
+            <button type="button" class="btn btn-secondary btn-small save-color-scheme-btn">保存当前为自定义配色</button>
+        </div>
+        <div class="color-scheme-list"></div>
+    `;
+
+    const insertBefore = group.querySelector('.threshold-controls') || group.querySelector('.threshold-group');
+    if (insertBefore) {
+        group.insertBefore(panel, insertBefore);
+    } else {
+        group.appendChild(panel);
+    }
+
+    panel.querySelector('.save-color-scheme-btn').addEventListener('click', () => saveCurrentColorScheme(group, type));
+}
+
+function renderAllColorSchemePanels() {
+    document.querySelectorAll('.color-scheme-panel').forEach(panel => {
+        renderColorSchemePanel(panel);
+    });
+}
+
+function renderColorSchemePanel(panel) {
+    const type = panel.dataset.schemeType;
+    const list = panel.querySelector('.color-scheme-list');
+    if (!list) {
+        return;
+    }
+
+    const schemes = [
+        ...BUILTIN_COLOR_SCHEMES[type].map((scheme, index) => ({ ...scheme, builtin: true, id: `builtin-${index}` })),
+        ...loadCustomColorSchemes(type).map(scheme => ({ ...scheme, builtin: false }))
+    ];
+
+    list.innerHTML = '';
+    schemes.forEach(scheme => {
+        const item = document.createElement('div');
+        item.className = 'color-scheme-item';
+        item.innerHTML = `
+            <div class="color-scheme-info">
+                <span class="color-scheme-name">${escapeHtml(scheme.name)}</span>
+                <div class="color-scheme-preview">
+                    ${scheme.colors.map(color => `<span class="color-scheme-chip" style="background-color: ${color}" title="${color}"></span>`).join('')}
+                </div>
+            </div>
+            <div class="color-scheme-actions">
+                <button type="button" class="btn btn-primary btn-small apply-color-scheme-btn">应用配色</button>
+                ${scheme.builtin ? '' : '<button type="button" class="btn btn-danger btn-small delete-color-scheme-btn">删除</button>'}
+            </div>
+        `;
+
+        item.querySelector('.apply-color-scheme-btn').addEventListener('click', () => {
+            const group = panel.closest(type === 'status' ? '.color-settings-group' : '.threshold-settings-group');
+            applyColorScheme(group, type, scheme.colors);
+        });
+
+        const deleteBtn = item.querySelector('.delete-color-scheme-btn');
+        if (deleteBtn) {
+            deleteBtn.addEventListener('click', () => deleteCustomColorScheme(type, scheme.id));
+        }
+
+        list.appendChild(item);
+    });
+}
+
+function applyColorScheme(group, type, colors) {
+    const inputs = getColorSchemeInputs(group, type);
+    if (inputs.length === 0) {
+        return;
+    }
+
+    inputs.forEach((input, index) => {
+        if (!colors[index]) {
+            return;
+        }
+        input.value = colors[index];
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    refreshColorPalettes();
+    markSettingsAsModified();
+    addLog(`✓ 已应用${type === 'status' ? '状态' : '阈值'}配色方案`, 'success');
+}
+
+function saveCurrentColorScheme(group, type) {
+    const inputs = getColorSchemeInputs(group, type);
+    if (inputs.length === 0) {
+        addLog('✗ 当前区域没有可保存的颜色', 'error');
+        return;
+    }
+
+    const fallbackColors = BUILTIN_COLOR_SCHEMES[type][0].colors;
+    const colors = [0, 1, 2].map(index => inputs[index]?.value || fallbackColors[index]);
+    const existing = loadCustomColorSchemes(type);
+    const defaultName = `自定义配色${existing.length + 1}`;
+    const name = prompt('请输入自定义配色名称：', defaultName);
+    if (name === null) {
+        return;
+    }
+
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+        addLog('✗ 自定义配色名称不能为空', 'error');
+        return;
+    }
+
+    existing.push({
+        id: `custom-${Date.now()}`,
+        name: trimmedName,
+        colors
+    });
+    saveCustomColorSchemes(type, existing);
+    renderAllColorSchemePanels();
+    addLog(`✓ 已保存${type === 'status' ? '状态' : '阈值'}自定义配色：${trimmedName}`, 'success');
+}
+
+function deleteCustomColorScheme(type, schemeId) {
+    if (!confirm('确定要删除这个自定义配色吗？')) {
+        return;
+    }
+
+    const schemes = loadCustomColorSchemes(type).filter(scheme => scheme.id !== schemeId);
+    saveCustomColorSchemes(type, schemes);
+    renderAllColorSchemePanels();
+    addLog('✓ 自定义配色已删除', 'success');
+}
+
+function getColorSchemeInputs(group, type) {
+    if (!group) {
+        return [];
+    }
+
+    const selector = type === 'threshold' ? '.threshold-color' : 'input[type="color"]';
+    return Array.from(group.querySelectorAll(selector)).slice(0, 3);
+}
+
+function loadCustomColorSchemes(type) {
+    try {
+        const schemes = JSON.parse(localStorage.getItem(CUSTOM_COLOR_SCHEME_KEYS[type]) || '[]');
+        return schemes.filter(scheme => {
+            return scheme
+                && typeof scheme.id === 'string'
+                && typeof scheme.name === 'string'
+                && Array.isArray(scheme.colors)
+                && scheme.colors.length === 3
+                && scheme.colors.every(isValidHexColor);
+        });
+    } catch (error) {
+        return [];
+    }
+}
+
+function saveCustomColorSchemes(type, schemes) {
+    localStorage.setItem(CUSTOM_COLOR_SCHEME_KEYS[type], JSON.stringify(schemes));
+}
+
+function escapeHtml(value) {
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function isValidHexColor(value) {
+    return /^#[0-9A-Fa-f]{6}$/.test(value);
 }
 
 function markSettingsAsModified() {
@@ -1911,7 +2357,51 @@ function showChangelogDetail(version) {
     let content = '';
     let title = '';
     
-    if (version === 'v1.6') {
+    if (version === 'v1.7') {
+        title = 'V1.7 更新内容';
+        content = `
+            <h2>
+                ${title}
+                <button class="btn btn-secondary btn-small changelog-back-btn" onclick="backToChangelogList()">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="19" y1="12" x2="5" y2="12"></line>
+                        <polyline points="12 19 5 12 12 5"></polyline>
+                    </svg>
+                    返回
+                </button>
+            </h2>
+            <p class="changelog-date">发布日期：2026年4月26日</p>
+            
+            <h3>操作提示与文件占用修复</h3>
+            <ul>
+                <li>在"文件上传"界面新增醒目的上传前提示，提醒用户后台窗口不能关闭、上传文件需处于未加密状态</li>
+                <li>修复上传文件后通过 Web 界面删除或清空文件时可能出现 Windows 文件占用的问题</li>
+                <li>优化 Excel 文件解析和上传流关闭逻辑，减少文件句柄残留</li>
+            </ul>
+            
+            <h3>可视化与设置双向跳转</h3>
+            <ul>
+                <li>在数据可视化各子标签页新增"前往设置"入口，可直接跳转到对应设置页面</li>
+                <li>在设置各子标签页新增"查看可视化"入口，可直接跳转到对应可视化页面</li>
+                <li>从设置页离开时保留未保存修改提示，避免误丢配置</li>
+            </ul>
+            
+            <h3>颜色与配色方案增强</h3>
+            <ul>
+                <li>颜色设置保留原颜色框，同时新增"默认色板"控件，支持悬停或点击展开选择颜色</li>
+                <li>默认色板按灰阶、标准色、浅色、深色分组排列，并支持底部空间不足时自动向上展开</li>
+                <li>状态颜色设置新增两套默认配色：默认配色一和默认配色二（当前默认）</li>
+                <li>阈值设置新增一套默认配色，即当前默认阈值配色</li>
+                <li>支持将当前三色组合保存为自定义配色，状态配色在所有状态颜色区域通用，阈值配色在所有阈值区域通用</li>
+            </ul>
+            
+            <h3>打包与说明更新</h3>
+            <ul>
+                <li>同步更新关于页面、README、打包说明和打包脚本中的版本信息</li>
+                <li>发布包版本更新为 V1.7</li>
+            </ul>
+        `;
+    } else if (version === 'v1.6') {
         title = 'V1.6 更新内容';
         content = `
             <h2>
@@ -2526,6 +3016,7 @@ function resetSingleProjectSettings() {
     currentSettings.singleProjectBarTitle = '';
     currentSettings.singleProjectColors = { ...DEFAULT_SETTINGS.singleProjectColors };
     
+    refreshColorPalettes();
     markSettingsAsModified();
     addLog('✓ 单项目问题单统计设置已重置为默认值', 'success');
 }
@@ -2544,6 +3035,7 @@ function resetStatusSettings() {
     currentSettings.statusChartTitle = '';
     currentSettings.statusColors = { ...DEFAULT_SETTINGS.statusColors };
     
+    refreshColorPalettes();
     markSettingsAsModified();
     addLog('✓ 问题单状态统计设置已重置为默认值', 'success');
 }
@@ -2618,6 +3110,7 @@ function resetAllSettings() {
     
     // 重新渲染阈值
     renderThresholds();
+    refreshColorPalettes();
     
     markSettingsAsModified();
     addLog('✓ 全部设置已重置为默认值', 'success');
@@ -2898,6 +3391,7 @@ function resetClosureRateSettings() {
     currentSettings.closureRateCustomSuffix = '';
     currentSettings.closureRateColors = { ...DEFAULT_SETTINGS.closureRateColors };
     
+    refreshColorPalettes();
     markSettingsAsModified();
     addLog('✓ 问题关闭率设置已重置为默认值', 'success');
 }
