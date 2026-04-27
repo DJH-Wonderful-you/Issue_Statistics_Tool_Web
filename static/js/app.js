@@ -8,18 +8,18 @@ let currentSettings = {
     
     // 单项目问题单统计
     singleProjectColors: {
-        open: '#FF0000',
-        tracking: '#FFFF00',
-        closed: '#808080'
+        open: '#F58726',
+        tracking: '#F0C000',
+        closed: '#DCDFE4'
     },
     singleProjectPieTitle: '',
     singleProjectBarTitle: '',
     
     // 问题单状态统计
     statusColors: {
-        open: '#FF0000',
-        tracking: '#FFFF00',
-        closed: '#808080'
+        open: '#F58726',
+        tracking: '#F0C000',
+        closed: '#DCDFE4'
     },
     statusChartTitle: '',
     
@@ -36,9 +36,9 @@ let currentSettings = {
     // 问题关闭率
     closureRateCustomSuffix: '',
     closureRateColors: {
-        open: '#FF0000',
-        tracking: '#FFFF00',
-        closed: '#808080'
+        open: '#F58726',
+        tracking: '#F0C000',
+        closed: '#DCDFE4'
     }
 };
 
@@ -50,17 +50,17 @@ const DEFAULT_SETTINGS = {
     outputDir: 'output',
     
     singleProjectColors: {
-        open: '#FF0000',
-        tracking: '#FFFF00',
-        closed: '#808080'
+        open: '#F58726',
+        tracking: '#F0C000',
+        closed: '#DCDFE4'
     },
     singleProjectPieTitle: '',
     singleProjectBarTitle: '',
     
     statusColors: {
-        open: '#FF0000',
-        tracking: '#FFFF00',
-        closed: '#808080'
+        open: '#F58726',
+        tracking: '#F0C000',
+        closed: '#DCDFE4'
     },
     statusChartTitle: '',
     
@@ -74,9 +74,9 @@ const DEFAULT_SETTINGS = {
     
     closureRateCustomSuffix: '',
     closureRateColors: {
-        open: '#FF0000',
-        tracking: '#FFFF00',
-        closed: '#808080'
+        open: '#F58726',
+        tracking: '#F0C000',
+        closed: '#DCDFE4'
     }
 };
 
@@ -102,11 +102,11 @@ const DEFAULT_COLOR_PALETTE_GROUPS = [
 const BUILTIN_COLOR_SCHEMES = {
     status: [
         {
-            name: '默认配色一',
+            name: '默认配色一（当前默认）',
             colors: ['#F58726', '#F0C000', '#DCDFE4']
         },
         {
-            name: '默认配色二（当前默认）',
+            name: '默认配色二',
             colors: ['#FF0000', '#FFFF00', '#808080']
         }
     ],
@@ -2542,7 +2542,7 @@ function showChangelogDetail(version) {
             <ul>
                 <li>颜色设置保留原颜色框，同时新增"默认色板"控件，支持悬停或点击展开选择颜色</li>
                 <li>默认色板按灰阶、标准色、浅色、深色分组排列，并支持底部空间不足时自动向上展开</li>
-                <li>状态颜色设置新增两套默认配色：默认配色一和默认配色二（当前默认）</li>
+                <li>状态颜色设置新增两套默认配色：默认配色一（当前默认）和默认配色二</li>
                 <li>阈值设置新增一套默认配色，即当前默认阈值配色</li>
                 <li>支持将当前三色组合保存为自定义配色，状态配色在所有状态颜色区域通用，阈值配色在所有阈值区域通用</li>
             </ul>
